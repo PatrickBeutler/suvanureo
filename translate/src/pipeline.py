@@ -13,7 +13,6 @@ from .config_loader import (
     default_toggles,
     get_beitragsform,
     glossar_block,
-    judgements_dir,
     load_config,
     resolve_form_id,
 )
@@ -109,7 +108,7 @@ def _gold_paras(filename: str) -> tuple[list[str], list[str]]:
     export_id = _export_id_from_filename(filename)
     if not export_id or not _train_meta(filename):
         return [], []
-    path = judgements_dir() / f"{export_id}.html"
+    path = Path(__file__).resolve().parents[1] / "judgements" / f"{export_id}.html"
     if not path.is_file():
         return [], []
     try:
@@ -354,13 +353,22 @@ def _token_set(text: str) -> set[str]:
     }
 
 
+def _length_bucket(n: int) -> str:
+    if n <= 1:
+        return "kurz"
+    if n <= 3:
+        return "mittel"
+    return "lang"
+
+
 def _retrieve_rag_examples(
     theme: str,
     *,
     exclude_id: str = "",
     k: int = 3,
+    target_paras: int | None = None,
 ) -> list[dict[str, str]]:
-    """Nearest Train gold openings by token overlap — style/selection cues only."""
+    """Nearest Train gold openings by token overlap, boosted when length matches."""
     root = Path(__file__).resolve().parents[1]
     index_path = root / "data" / "train45_form_guess.json"
     if not index_path.is_file():
@@ -379,7 +387,7 @@ def _retrieve_rag_examples(
             continue
         de0 = str(row.get("de0") or "")
         # Prefer full gold first paragraph when available (not used as answer leak for same id)
-        html_path = judgements_dir() / f"{rid}.html"
+        html_path = root / "judgements" / f"{rid}.html"
         gold0 = de0
         if html_path.is_file():
             try:
@@ -393,13 +401,20 @@ def _retrieve_rag_examples(
         overlap = len(theme_toks & _token_set(f"{gold0} {de0}"))
         if overlap <= 0:
             continue
+        try:
+            n_de = int(row.get("n_de") or 0)
+        except (TypeError, ValueError):
+            n_de = 0
         score = overlap / max(len(theme_toks), 1)
+        if target_paras and n_de:
+            score += 0.35 if _length_bucket(n_de) == _length_bucket(target_paras) else -0.08
         scored.append(
             (
                 score,
                 {
                     "id": rid,
                     "form": str(row.get("form") or ""),
+                    "n_de": str(n_de),
                     "de_beispiel": gold0[:420],
                     "score": f"{score:.2f}",
                 },
@@ -426,8 +441,10 @@ def _reconcile_ziel(
     gewaehlt: list[dict[str, Any]],
     ziel: int,
     source: str,
+    theme: str = "",
 ) -> int:
     """Absatzzahl aus Selektion und Falldichte — ohne Form-Labels."""
+    del theme
     n = len(gewaehlt)
     fact_hits, long_case = _soft_fact_density(source)
     if not ziel:
@@ -440,11 +457,42 @@ def _reconcile_ziel(
             ziel = max(ziel, 2)
     if n >= 3:
         ziel = max(ziel, n)
+    # One clear point and few case facts: do not pad to three paragraphs.
+    if n <= 1 and fact_hits <= 4:
+        return 1
     if (fact_hits >= 8 or long_case) and ziel < 3:
         ziel = 3
-    if n <= 1 and fact_hits <= 2 and ziel > 2:
-        ziel = 1
     return min(max(ziel, 1), 8)
+
+
+def _anchor_covered(text: str, anchor: str) -> bool:
+    """Same bar as eval theme-hit: half of the first content tokens must appear."""
+    toks = [t for t in re.findall(r"[A-Za-zÄÖÜäöüÀ-ÿ0-9']{4,}", anchor or "")][:6]
+    if len(toks) < 2:
+        return True
+    pred = (text or "").lower()
+    hits = sum(1 for t in toks if t.lower() in pred)
+    return hits >= max(2, len(toks) // 2)
+
+
+def _anchor_hit_count(text: str, anchor: str) -> int:
+    toks = [t for t in re.findall(r"[A-Za-zÄÖÜäöüÀ-ÿ0-9']{4,}", anchor or "")][:6]
+    pred = (text or "").lower()
+    return sum(1 for t in toks if t.lower() in pred)
+
+
+def _keep_holding_aligned(
+    items: list[dict[str, Any]], holding: str
+) -> list[dict[str, Any]]:
+    """Drop side points when at least one selected statement sits in the holding zone."""
+    if len(items) <= 1 or not holding:
+        return items
+    scored = [
+        (_score_anchor_against_holding(str(g.get("aussage") or ""), holding), g)
+        for g in items
+    ]
+    good = [g for score, g in scored if score >= 0.12]
+    return good or items
 
 
 def _editorial_select(
@@ -454,6 +502,8 @@ def _editorial_select(
     filename: str = "",
     config: dict[str, Any] | None = None,
     rag_examples: list[dict[str, str]] | None = None,
+    repair_note: str = "",
+    _allow_retry: bool = True,
 ) -> dict[str, Any]:
     """Select what a Suva jurist would publish — length follows from selection."""
     config = config or load_config()
@@ -478,6 +528,8 @@ def _editorial_select(
             f"{', langes Urteil' if long_case else ''}) → eher 3–5 Absätze "
             "mit Zahlen/Ausgang, nicht nur ein Satz.\n"
         )
+    if repair_note:
+        density_hint = repair_note.strip() + "\n" + density_hint
     system = (
         "Du bist Suva-Redaktor für Bundesgerichtsurteile. "
         "Antworte nur mit einem JSON-Objekt, ohne Markdown. "
@@ -522,6 +574,7 @@ Antwort-JSON:
 Wichtig:
 - 1–5 Einträge in gewaehlt.
 - ziel_absatzzahl: 1 = knappe Leitaussage; 2–3 = Regel + Fallbezug; 3–5 = Chronik mit Zahlen/Ausgang.
+- Bei genau einer gewählten Leitaussage ohne Fallzahlen: ziel_absatzzahl=1, nicht strecken.
 - Keine Labels kernaussage / fallnotiz / regel_mit_fallbezug.
 - Französische Urteile: Anker und Aussagen auf Deutsch formulieren, Fundstellen behalten.
 """
@@ -547,6 +600,8 @@ Wichtig:
     if not isinstance(weggelassen, list):
         weggelassen = []
 
+    holding = _holding_zone(source)
+    gewaehlt = _keep_holding_aligned(gewaehlt, holding)
     ziel = _reconcile_ziel(gewaehlt, ziel, source)
 
     inhaltsplan = []
@@ -575,8 +630,11 @@ Wichtig:
         or data.get("form_begruendung")
         or ""
     ).strip()
-    return {
-        "themenanker": str(data.get("themenanker") or "").strip(),
+    theme = str(data.get("themenanker") or "").strip()
+    blob = theme + " " + " ".join(str(g.get("aussage") or "") for g in gewaehlt)
+    holding_score = _score_anchor_against_holding(blob, holding)
+    packed = {
+        "themenanker": theme,
         "nebenfragen_ignorieren": neben,
         "ziel_absatzzahl": ziel,
         "beitragsform": UNIFIED_FORM_ID,
@@ -587,8 +645,10 @@ Wichtig:
         "weggelassen": weggelassen,
         "inhaltsplan": inhaltsplan,
         "rag_examples": rag_examples or [],
-        "source": "editorial_select",
+        "holding_score": round(holding_score, 3),
+        "source": "editorial_select_holding" if repair_note else "editorial_select",
     }
+    return packed
 
 
 def _form_hint_from_config(config: dict[str, Any], filename: str) -> str | None:
@@ -771,10 +831,12 @@ def analyze_source(
     neben = selection.get("nebenfragen_ignorieren") or []
     begründung = str(selection.get("form_begründung") or "").strip()
 
-    # Refresh stilbeispiele with the chosen Anker (better than Holding-seed alone)
+    # Refresh stilbeispiele with the chosen Anker and the same length bucket
     stil = rag
     if theme:
-        stil2 = _retrieve_rag_examples(theme, exclude_id=export_id, k=3)
+        stil2 = _retrieve_rag_examples(
+            theme, exclude_id=export_id, k=3, target_paras=ziel_n
+        )
         if stil2:
             stil = stil2
 
@@ -810,6 +872,7 @@ def analyze_source(
         "nebenfragen_ignorieren": neben,
         "ziel_absatzzahl": ziel_n,
         "themenanker_source": selection.get("source") or seed_source,
+        "holding_score": selection.get("holding_score"),
         "rechtsfragen": selection.get("rechtsfragen") or [],
         "gewaehlt": selection.get("gewaehlt") or [],
         "weggelassen": selection.get("weggelassen") or [],
@@ -1074,6 +1137,29 @@ Exigences:
             if "fr" in futs:
                 text_fr = futs["fr"].result()
         de_n, fr_n = _para_count(text_de), _para_count(text_fr)
+
+    theme_rewritten = False
+    # Rewrite only when the draft misses the anchor but is already long enough
+    # to carry the theme. One-liners stay as selected.
+    if theme and target_paras >= 2 and not _anchor_covered(text_de, theme):
+        extra_de = (
+            f"\n\nKORREKTUR THEMA: Der Entwurf trifft den Themenanker nicht. "
+            f"Schreibe neu so, dass diese Leitidee klar erkennbar ist: «{theme}». "
+            f"Genau {target_paras} Absätze, Leerzeile dazwischen. Keine Nebenthemen."
+        )
+        extra_fr = (
+            f"\n\nCORRECTION THÈME: Le brouillon ne couvre pas l'ancre. "
+            f"Réécris pour que cette idée (en français) soit reconnaissable: «{theme}». "
+            f"Exactement {target_paras} paragraphes, ligne vide entre eux."
+        )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            new_de = pool.submit(_gen_de, extra_de).result()
+            new_fr = pool.submit(_gen_fr, extra_fr).result()
+        if _anchor_hit_count(new_de, theme) >= _anchor_hit_count(text_de, theme):
+            text_de, text_fr = new_de, new_fr
+            theme_rewritten = True
+            de_n, fr_n = _para_count(text_de), _para_count(text_fr)
+
     pruef = []
     if truncated:
         pruef.append("Quelle wurde gekürzt — Abdeckung prüfen.")
@@ -1099,6 +1185,7 @@ Exigences:
         "source_chars": len(source),
         "active_rules": prompts,
         "fr_prompt_excludes_de": True,
+        "theme_rewritten": theme_rewritten,
     }
 
 

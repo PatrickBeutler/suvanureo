@@ -6,3 +6,5 @@ outputs/
 .env
 keera_key.txt
 *.log
+judgements.zip
+judgements/

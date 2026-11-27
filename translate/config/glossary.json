@@ -1,0 +1,250 @@
+{
+  "hinweis": "Keine blinden Ersetzungen. UVV entspricht OLAA.",
+  "eintraege": [
+    {
+      "de": "ATSG",
+      "fr": "LPGA",
+      "typ": "Gesetzesabkuerzung",
+      "unambiguous": true
+    },
+    {
+      "de": "BGG",
+      "fr": "LTF",
+      "typ": "Gesetzesabkuerzung",
+      "unambiguous": true
+    },
+    {
+      "de": "EMRK",
+      "fr": "CEDH",
+      "typ": "Gesetzesabkuerzung",
+      "unambiguous": true
+    },
+    {
+      "de": "IVG",
+      "fr": "LAI",
+      "typ": "Gesetzesabkuerzung",
+      "unambiguous": true
+    },
+    {
+      "de": "UVG",
+      "fr": "LAA",
+      "typ": "Gesetzesabkuerzung",
+      "unambiguous": true
+    },
+    {
+      "de": "VVG",
+      "fr": "LCA",
+      "typ": "Gesetzesabkuerzung",
+      "unambiguous": true
+    },
+    {
+      "de": "ATSV",
+      "fr": "OPGA",
+      "typ": "Verordnung",
+      "unambiguous": true,
+      "note": "in Train z.B. Art. 10 Abs. 5 ATSV / art. 10 al. 5 OPGA"
+    },
+    {
+      "de": "UVV",
+      "fr": "OLAA",
+      "typ": "Verordnung",
+      "unambiguous": true,
+      "note": "Abkürzung oft gleich; Kontext Unfallversicherung"
+    },
+    {
+      "de": "Abs.",
+      "fr": "al.",
+      "typ": "Normziffer",
+      "unambiguous": true
+    },
+    {
+      "de": "lit.",
+      "fr": "let.",
+      "typ": "Normziffer",
+      "unambiguous": false,
+      "note": "FR oft let. / lit.; Kontext prüfen"
+    },
+    {
+      "de": "Erw.",
+      "fr": "consid.",
+      "typ": "Fundstellenkürzel",
+      "unambiguous": true
+    },
+    {
+      "de": "abgewiesen",
+      "fr": "rejeté",
+      "typ": "",
+      "unambiguous": false,
+      "kontext": "Verfahrensausgang Beschwerde"
+    },
+    {
+      "de": "adäquate Kausalität",
+      "fr": "causalité adéquate",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Arbeitsunfähigkeit",
+      "fr": "incapacité de travail",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Berufskrankheit",
+      "fr": "maladie professionnelle",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Beschwerde",
+      "fr": "recours",
+      "typ": "",
+      "unambiguous": true,
+      "kontext": "Gerichtliches Rechtsmittel"
+    },
+    {
+      "de": "Bundesgericht",
+      "fr": "Tribunal fédéral",
+      "typ": "",
+      "unambiguous": true
+    },
+    {
+      "de": "der Versicherte",
+      "fr": "l’assuré",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "die Versicherte",
+      "fr": "l’assurée",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Einsprache",
+      "fr": "opposition",
+      "typ": "",
+      "unambiguous": true,
+      "kontext": "Sozialversicherungsverfahren"
+    },
+    {
+      "de": "Einspracheentscheid",
+      "fr": "décision sur opposition",
+      "typ": "",
+      "unambiguous": true,
+      "kontext": "Sozialversicherungsverfahren"
+    },
+    {
+      "de": "Gerichtsgutachten",
+      "fr": "expertise judiciaire",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Gutachten",
+      "fr": "expertise",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "gutgeheissen",
+      "fr": "admis",
+      "typ": "",
+      "unambiguous": false,
+      "kontext": "Verfahrensausgang Beschwerde"
+    },
+    {
+      "de": "Hilflosenentschädigung",
+      "fr": "allocation pour impotent",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Integritätsentschädigung",
+      "fr": "indemnité pour atteinte à l'intégrité",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Invalidenrente",
+      "fr": "rente d'invalidité",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Invaliditätsgrad",
+      "fr": "degré d'invalidité",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "natürliche Kausalität",
+      "fr": "causalité naturelle",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Rückweisung",
+      "fr": "renvoi",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Schadenminderungspflicht",
+      "fr": "obligation de réduire le dommage",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Suva",
+      "fr": "Suva",
+      "typ": "",
+      "unambiguous": true
+    },
+    {
+      "de": "Taggeld",
+      "fr": "indemnité journalière",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "teilweise gutgeheissen",
+      "fr": "partiellement admis",
+      "typ": "",
+      "unambiguous": false,
+      "kontext": "Verfahrensausgang"
+    },
+    {
+      "de": "unfallähnliche Körperschädigung",
+      "fr": "lésion corporelle assimilée à un accident",
+      "typ": "",
+      "unambiguous": false,
+      "kontext": "Art. 6 Abs. 2 UVG / art. 6 al. 2 LAA"
+    },
+    {
+      "de": "Valideneinkommen",
+      "fr": "revenu sans invalidité",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "versicherte Person",
+      "fr": "personne assurée",
+      "typ": "",
+      "unambiguous": false
+    },
+    {
+      "de": "Vorinstanz",
+      "fr": "instance précédente",
+      "typ": "",
+      "unambiguous": false,
+      "kontext": "Verfahren"
+    },
+    {
+      "de": "überwiegende Wahrscheinlichkeit",
+      "fr": "vraisemblance prépondérante",
+      "typ": "",
+      "unambiguous": false
+    }
+  ]
+}

@@ -10,12 +10,12 @@ CONFIG_PATH = ROOT / "config" / "suva_zusammenfassung.json"
 
 
 def judgements_dir() -> Path:
-    """Local translate/judgements or shared repo-root judgements/."""
+    """Local judgements/ or shared parent judgements/ (e.g. suvanureo/translate)."""
     local = ROOT / "judgements"
-    if local.is_dir():
+    if local.is_dir() and any(local.glob("*_ORIGINAL.txt")):
         return local
     parent = ROOT.parent / "judgements"
-    if parent.is_dir():
+    if parent.is_dir() and any(parent.glob("*_ORIGINAL.txt")):
         return parent
     return local
 

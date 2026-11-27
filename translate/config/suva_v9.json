@@ -1,0 +1,57 @@
+{
+  "schema_version": 9,
+  "name": "Suva V9 editorial pipeline",
+  "pipeline_version": "v9",
+  "model": {
+    "temperature_selector": 0.05,
+    "temperature_writer": 0.15,
+    "temperature_verifier": 0.0,
+    "max_tokens_selector": 2200,
+    "max_tokens_writer": 2800,
+    "max_tokens_verifier": 1200,
+    "context_char_budget": 100000
+  },
+  "editorial_rules": [
+    "Wähle Aussagen mit Bedeutung für die Versicherungspraxis, nicht die längste Erwägung.",
+    "Bevorzuge weder das Dispositiv noch die letzten Erwägungen als solche.",
+    "Erhalte Voraussetzungen, Ausnahmen und juristische Rollen zusammen mit der Aussage.",
+    "Erfinde keine Tatsachen, Normen oder Fundstellen.",
+    "Sachverhalt und Verfahrensausgang nur, wenn sie für die ausgewählte Aussage nötig sind.",
+    "Verdichte auf die praxisrelevante Kernaussage; vermeide lange Verfahrenswiedergabe.",
+    "Wähle eher wenige zusammenhängende Stellen (oft 2–5) statt einer isolierten Einzelzeile oder eines ganzen Urteils."
+  ],
+  "language_profiles": {
+    "de": {
+      "orthography": "Schweizer Hochdeutsch",
+      "no_bge_citations": true
+    },
+    "fr": {
+      "orthography": "français juridique suisse",
+      "no_atf_citations": true
+    }
+  },
+  "retriever": {
+    "k": 4,
+    "min_score": 0.05,
+    "weights": {
+      "bm25": 0.4,
+      "provisions": 0.3,
+      "questions": 0.15,
+      "domain": 0.15,
+      "semantic": 0.0
+    },
+    "require_domain": true,
+    "semantic_note": "Kein Embedding-Modell im Projekt. Semantik-Gewicht bleibt 0, bis ein lokales Modell konfiguriert wird."
+  },
+  "verifier": {
+    "semantic": false,
+    "max_repairs_per_language": 1,
+    "number_overlap_min": 1,
+    "missing_unit_note": "MISSING_UNIT ist major nur bei praktisch fehlender Abdeckung; Paraphrasen sind minor."
+  },
+  "ui": {
+    "allow_manual_selection": true,
+    "show_percent_correctness": false
+  },
+  "calibration_note": "Kalibriert nach v9_all55_eval_v1 (55 Fälle, theme 38.2%, DE F1 0.233, FR F1 0.255). Semantischer Verifier aus für Stabilität/Laufzeit; Writer 0.15; Retriever k=4."
+}

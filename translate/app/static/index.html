@@ -3,85 +3,80 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Selektion und Schreibregeln · Suva</title>
+  <title>Suva-Redaktion</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="page">
+  <div class="page layout3">
     <header class="top">
       <div>
-        <h1>Selektion und Schreibregeln</h1>
-        <p class="case-line" id="caseLine">Original · Selektion · DE/FR</p>
+        <h1>Suva-Redaktion</h1>
+        <p class="case-line" id="caseLine">Urteil · Stellen · DE/FR</p>
       </div>
       <div class="health" id="health">…</div>
     </header>
 
-    <div class="board">
-      <!-- LEFT: Input + Analyse -->
+    <div class="next-banner" id="nextBanner">
+      <strong>Als Nächstes:</strong>
+      <span id="nextText">Urteil laden.</span>
+    </div>
+    <p class="status banner-status" id="status"></p>
+
+    <div class="board board3">
       <section class="col col-left">
         <div class="card input-card">
-          <div class="card-label">Input</div>
+          <div class="card-label">Urteil</div>
           <div class="row tight">
-            <span class="grow muted-label">Originalurteil (Text)</span>
+            <span class="grow muted-label" id="fileMeta">Noch kein Text</span>
             <label class="file-btn btn secondary" for="fileInput">.txt laden</label>
             <input id="fileInput" type="file" accept=".txt,text/plain" hidden />
           </div>
           <textarea id="sourceInput" placeholder="Originalurteil hier einfügen…"></textarea>
-          <div class="file-meta" id="fileMeta">Noch kein Text.</div>
-          <div class="actions stack">
-            <button type="button" class="btn primary" id="btnAnalyze">Urteil einordnen</button>
+          <input id="praxisfrage" type="text" placeholder="Optional: Praxisfrage" />
+          <div class="actions stack controls">
+            <button type="button" class="btn primary" id="btnPrepare">1. Stellen vorschlagen</button>
+            <button type="button" class="btn primary" id="btnBoth" disabled>2. DE und FR schreiben</button>
           </div>
-          <span class="status" id="status"></span>
         </div>
 
-        <div class="card suggest-card">
-          <div class="suggest-kicker">Vorschlag von Apertus</div>
-          <div class="suggest-form" id="suggestForm">—</div>
-          <div class="suggest-anchor-label">Themenanker</div>
-          <div class="suggest-anchor" id="suggestAnchor">Noch kein Anker.</div>
-          <div class="suggest-reason" id="suggestReason">Noch keine Einordnung.</div>
-
-          <div class="suggest-anchor-label">Gewählt für den Beitrag</div>
-          <ul class="select-list" id="selectChosen"><li class="muted-item">Noch keine Selektion.</li></ul>
-          <div class="suggest-anchor-label">Weggelassen</div>
-          <ul class="select-list omit" id="selectOmitted"><li class="muted-item">—</li></ul>
-          <div class="suggest-meta" id="selectMeta"></div>
-          <p class="suggest-hint">Länge und Stil folgen aus der Selektion — keine Form-Tabs.</p>
+        <div class="card" id="checkCard" hidden>
+          <div class="card-label">Nachkorrektur</div>
+          <p class="hint" id="fixSummary">—</p>
+          <details id="findingsDetails" class="more-block" hidden>
+            <summary>Verbleibende Punkte</summary>
+            <ul id="findings" class="stack-list"></ul>
+          </details>
         </div>
       </section>
 
-      <!-- MIDDLE: Einstellungen -->
       <section class="col col-mid">
-        <div class="card rules-card">
-          <div class="card-label">Einstellungen</div>
-          <div class="rules-head">
-            <h2>Schreibregeln für diesen Beitrag</h2>
-            <span class="badge">Gilt für dieses Urteil</span>
-          </div>
-          <div id="groups"></div>
-          <label class="hint-label" for="hinweis">Hinweis für dieses Urteil</label>
-          <textarea id="hinweis" rows="2" placeholder="Optionaler Hinweis…"></textarea>
-          <div class="actions stack">
-            <button type="button" class="btn primary" id="btnGenerate">Text erzeugen</button>
-          </div>
+        <div class="card selection-card">
+          <div class="card-label">Vorschläge für Stellen</div>
+          <p class="hint" id="selectionSummary">Nach dem Laden: «1. Stellen vorschlagen».</p>
+          <div id="unitsChosen" class="stack-list units-main"></div>
+          <details id="unitsMore" class="more-block">
+            <summary>Weitere Stellen</summary>
+            <div id="unitsOther" class="stack-list"></div>
+          </details>
+          <details class="more-block">
+            <summary>Ähnliche Fälle</summary>
+            <div id="refs" class="stack-list">—</div>
+          </details>
         </div>
       </section>
 
-      <!-- RIGHT: Zusammenfassung -->
       <section class="col col-right">
-        <div class="card preview-card">
+        <div class="card">
           <div class="rules-head">
-            <h2>Zusammenfassung</h2>
-            <span class="badge" id="parityBadge">DE/FR</span>
+            <h2>Deutsch</h2>
           </div>
-          <div class="preview-block">
-            <h3>Deutsch <span class="count" id="countDe"></span></h3>
-            <div class="preview-text" id="previewDe">Noch kein Text erzeugt.</div>
+          <textarea id="textDe" class="draft" placeholder="Hier erscheint der deutsche Beitrag."></textarea>
+        </div>
+        <div class="card">
+          <div class="rules-head">
+            <h2>Français</h2>
           </div>
-          <div class="preview-block">
-            <h3>Français <span class="count" id="countFr"></span></h3>
-            <div class="preview-text" id="previewFr">Pas encore de texte.</div>
-          </div>
+          <textarea id="textFr" class="draft" placeholder="Ici apparaît la notice française."></textarea>
         </div>
       </section>
     </div>
