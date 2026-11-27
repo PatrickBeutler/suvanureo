@@ -1,0 +1,34 @@
+# Self-hosted setup: web app + daily sync worker.
+#
+#   docker compose up -d                      # uses DATABASE_URL from .env (e.g. Supabase)
+#   docker compose --profile local-db up -d   # fully self-hosted with a local Postgres
+#                                             # (set DATABASE_URL=postgresql://bger:bger@db:5432/bger in .env)
+
+services:
+  app:
+    build: .
+    env_file: .env
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: ["python", "worker.py"]
+    env_file: .env
+    restart: unless-stopped
+
+  db:
+    image: postgres:16
+    profiles: ["local-db"]
+    environment:
+      POSTGRES_USER: bger
+      POSTGRES_PASSWORD: bger
+      POSTGRES_DB: bger
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    restart: unless-stopped
+
+volumes:
+  pgdata:

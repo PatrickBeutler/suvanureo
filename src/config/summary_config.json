@@ -1,0 +1,4 @@
+{
+  "_comment": "Configuration of the summary function. Passed to the function set in SUMMARY_ENGINE. Structure is defined in the next step; the settings view will edit this file.",
+  "examples_from_reference": 2
+}

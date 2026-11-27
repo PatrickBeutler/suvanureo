@@ -1,0 +1,746 @@
+/* BGer Radar – single-page app (no build step). Talks to the JSON API in server.py. */
+(() => {
+  "use strict";
+
+  // ---------- storage (may be unavailable) ----------
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem("bgr." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem("bgr." + k, JSON.stringify(v)); } catch { /* ignore */ } },
+  };
+
+  const state = {
+    lang: store.get("lang", "de"),
+    user: store.get("user", "Patrick Beutler"),
+    view: "dashboard",
+    tabs: store.get("tabs", []),          // [{id, docket}]
+    active: store.get("active", null),
+    filters: null,
+    rows: [], total: 0,
+    stats: null, meta: null,
+    details: {},                            // decision_id -> detail
+    chats: {},                              // decision_id -> [{role, content, actions}]
+    summaryLang: {},                        // decision_id -> 'de' | 'fr'
+    job: null, pollTimer: null,
+    settings: null,
+  };
+
+  // ---------- helpers ----------
+  const $ = (s, el = document) => el.querySelector(s);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const T = () => window.I18N[state.lang];
+  function t(key, vars = {}) {
+    let s = T()[key] ?? window.I18N.de[key] ?? key;
+    if (typeof s === "string") for (const [k, v] of Object.entries(vars)) s = s.replaceAll("{" + k + "}", v);
+    return s;
+  }
+  const locale = () => (state.lang === "fr" ? "fr-CH" : "de-CH");
+  function fmtDate(iso) {
+    if (!iso) return "–";
+    const d = new Date(String(iso).length <= 10 ? iso + "T00:00:00" : iso);
+    return isNaN(d) ? esc(iso) : d.toLocaleDateString(locale(), { day: "2-digit", month: "2-digit", year: "numeric" });
+  }
+  function fmtDateTime(iso) {
+    if (!iso) return "–";
+    const d = new Date(iso);
+    return isNaN(d) ? esc(iso) : d.toLocaleString(locale(), { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+  const isoDate = (d) => d.toISOString().slice(0, 10);
+  function addDays(iso, n) { const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return isoDate(d); }
+  const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join("") || "?";
+  const firstName = (name) => (name.split(/\s+/)[0] || name);
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { "Content-Type": "application/json", "X-User": encodeURIComponent(state.user), ...(opts.headers || {}) },
+      body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body,
+    });
+    let data = {};
+    try { data = await res.json(); } catch { /* empty */ }
+    if (!res.ok) { const e = new Error(data.error || res.statusText); e.status = res.status; throw e; }
+    return data;
+  }
+
+  function toast(msg, kind = "ok", ms = 5000) {
+    const el = document.createElement("div");
+    el.className = "toast " + kind;
+    el.textContent = msg;
+    $("#toasts").appendChild(el);
+    setTimeout(() => el.remove(), ms);
+  }
+
+  function statusBadge(status) { return `<span class="badge st-${esc(status)}">${esc(t("st_" + status))}</span>`; }
+  function scoreHtml(score) {
+    if (score === null || score === undefined) return `<span class="muted">–</span>`;
+    const v = Math.max(0, Math.min(100, Number(score)));
+    return `<span class="score"><span class="track"><span class="fill" style="width:${v}%"></span></span>${Math.round(v)}</span>`;
+  }
+  function whoHtml(tr) {
+    if (!tr) return `<span class="who">–</span>`;
+    if (!tr.decision_block) return `<span class="who">🤖 ${esc(t("whoAi"))}</span>`;
+    if (tr.decided_by) return `<span class="who">👤 <b>${esc(tr.decided_by)}</b></span>`;
+    return `<span class="who">👤 ${esc(t("whoReference"))}</span>`;
+  }
+  const outcomeLabel = (o) => (o ? (T().outcomes[o] || o) : "–");
+  const langLabel = (l) => (l ? (T().langs[l] || l) : "–");
+
+  // ---------- static texts / header ----------
+  function applyStaticTexts() {
+    document.documentElement.lang = state.lang;
+    document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+    document.querySelectorAll("[data-i18n-title]").forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+    document.querySelectorAll(".langswitch button").forEach((b) => b.classList.toggle("active", b.dataset.lang === state.lang));
+    $("#userChip").innerHTML = `<span class="avatar">${esc(initials(state.user))}</span><span class="uname">${esc(state.user)}</span>`;
+    $("#tabCount").textContent = state.tabs.length || "";
+    document.querySelectorAll(".navlink").forEach((b) => b.classList.toggle("active", b.dataset.nav === state.view));
+  }
+
+  // ---------- routing ----------
+  function go(view, id) {
+    const hash = view === "decision" && id ? `#/d/${encodeURIComponent(id)}` : `#/${view}`;
+    if (location.hash !== hash) location.hash = hash; else route();
+  }
+  function route() {
+    const h = location.hash.replace(/^#\/?/, "");
+    if (h.startsWith("d/")) { openTab(decodeURIComponent(h.slice(2)), null, false); state.view = "decision"; }
+    else if (h === "decision") state.view = "decision";
+    else if (h === "settings") state.view = "settings";
+    else state.view = "dashboard";
+    render();
+  }
+  function render() {
+    applyStaticTexts();
+    if (state.view === "dashboard") renderDashboard();
+    else if (state.view === "decision") renderDecisionView();
+    else renderSettings();
+  }
+
+  // =====================================================================
+  // DASHBOARD
+  // =====================================================================
+  function defaultFilters() {
+    const last = state.meta?.last_date || isoDate(new Date());
+    return { from: addDays(last, -29), to: last, status: "", q: "", dlang: "", fulltext: false, sort: "date", dir: "desc", preset: 30 };
+  }
+  function qs(extra = {}) {
+    const f = { ...state.filters, ...extra };
+    const p = new URLSearchParams();
+    for (const k of ["from", "to", "status", "q", "dlang", "sort", "dir", "limit", "offset"]) if (f[k] !== undefined && f[k] !== "" && f[k] !== null) p.set(k, f[k]);
+    if (f.fulltext) p.set("fulltext", "1");
+    return p.toString();
+  }
+
+  async function loadDashboard(append = false) {
+    const offset = append ? state.rows.length : 0;
+    const [list, stats] = await Promise.all([
+      api("/api/decisions?" + qs({ limit: 50, offset })),
+      append ? Promise.resolve(state.stats) : api("/api/stats?" + qs()),
+    ]);
+    state.rows = append ? state.rows.concat(list.rows) : list.rows;
+    state.total = list.total;
+    state.stats = stats;
+  }
+
+  async function renderDashboard() {
+    const app = $("#app");
+    if (!state.filters) state.filters = defaultFilters();
+    if (!state.stats) app.innerHTML = `<div class="page"><div class="card card-pad muted">…</div></div>`;
+    try { await loadDashboard(); } catch (e) { app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`; return; }
+    if (state.view !== "dashboard") return;
+    const s = state.stats, f = state.filters, m = state.meta || {};
+    const hour = new Date().getHours();
+    const greet = hour < 11 ? t("goodMorning") : hour < 17 ? t("goodDay") : t("goodEvening");
+    const open = (s.review || 0) + (s.pending || 0);
+
+    const weeks = s.weekly || [];
+    const maxW = Math.max(1, ...weeks.map((w) => w.total));
+    const bars = weeks.map((w) => {
+      const th = (w.total / maxW) * 100, rh = (w.relevant / maxW) * 100;
+      return `<div class="bar" data-tip="${fmtDate(w.week)}: ${w.relevant}/${w.total}"><div class="t" style="height:${Math.max(th - rh, 0)}%"></div><div class="r" style="height:${rh}%"></div></div>`;
+    }).join("") || `<div class="muted small">–</div>`;
+
+    app.innerHTML = `
+    <div class="page">
+      <section class="banner">
+        <div>
+          <p class="eyebrow">${esc(greet)}</p>
+          <h1>${esc(t("hello", { greet, name: firstName(state.user) }))}<br><span class="hl">${esc(t("bannerLine", { n: s.relevant || 0 }))}</span></h1>
+          <p>${esc(open ? t("bannerOpen", { n: open }) : t("bannerNone"))}</p>
+        </div>
+        <div class="banner-side">
+          ${esc(t("latestDecision"))}<strong>${fmtDate(m.last_date)}</strong><br>
+          ${esc(t("lastImport"))}<strong>${fmtDateTime(m.last_import)}</strong>
+        </div>
+      </section>
+
+      <section class="card filters">
+        <div class="field"><label for="fFrom">${esc(t("from"))}</label><input class="input" type="date" id="fFrom" value="${esc(f.from)}"></div>
+        <div class="field"><label for="fTo">${esc(t("to"))}</label><input class="input" type="date" id="fTo" value="${esc(f.to)}"></div>
+        <div class="field"><label title="${esc(t("presetHint"))}">${esc(t("period"))}</label>
+          <div class="presets">${[7, 30, 90, 0].map((n) => `<button class="chip ${f.preset === n ? "active" : ""}" data-preset="${n}">${esc(n ? t("last" + n) : t("allTime"))}</button>`).join("")}</div></div>
+        <div class="field grow"><label for="fQ">${esc(t("search"))}</label><input class="input" id="fQ" placeholder="${esc(t("searchPh"))}" value="${esc(f.q)}"></div>
+        <label class="check"><input type="checkbox" id="fFull" ${f.fulltext ? "checked" : ""}> ${esc(t("fulltext"))}</label>
+        <div class="field"><label for="fLang">${esc(t("decisionLang"))}</label>
+          <select class="input" id="fLang">${["", "de", "fr", "it"].map((l) => `<option value="${l}" ${f.dlang === l ? "selected" : ""}>${esc(l ? langLabel(l) : t("all"))}</option>`).join("")}</select></div>
+      </section>
+
+      <section class="kpis">
+        ${kpi("relevant", "k-rel", s.relevant, t("kpiRelevant"), t("kpiRelevantSub", { s: s.summarised || 0 }))}
+        ${kpi("not_relevant", "k-not", s.not_relevant, t("kpiNot"), t("kpiNotSub", { n: s.total || 0 }))}
+        ${kpi("review", "k-review", s.review, t("kpiReview"), t("kpiReviewSub"))}
+        ${kpi("pending", "k-pending", s.pending, t("kpiPending"), t("kpiPendingSub"))}
+      </section>
+
+      <section class="insights">
+        <div class="card card-pad"><p class="eyebrow">${esc(t("weekly"))}</p><div class="chart">${bars}</div>
+          <div class="legend"><span><i style="background:var(--line-2)"></i>${esc(t("legendAll"))}</span><span><i style="background:var(--teal)"></i>${esc(t("legendRel"))}</span></div></div>
+        <div class="card card-pad"><p class="eyebrow">${esc(t("byChamber"))}</p>
+          <ul class="mini-list">${(s.by_chamber || []).map((c) => `<li><span title="${esc(c.chamber)}">${esc(c.chamber)}</span><strong>${c.relevant}</strong></li>`).join("") || `<li class="muted">–</li>`}</ul></div>
+        <div class="card card-pad"><p class="eyebrow">${esc(t("activity"))}</p>
+          <div class="stat-line"><span>${esc(t("imported24h"))}</span><b>${s.imported_24h || 0}</b></div>
+          <div class="stat-line"><span>${esc(t("manualDecisions"))}</span><b>${s.manual || 0}</b></div>
+          <div class="stat-line"><span>${esc(t("backlogTriage"))}</span><span class="row-gap"><b>${m.triage_pending ?? "–"}</b>${!m.engines?.triage ? `<span class="pill pill-grey">${esc(t("notConnected2"))}</span>` : m.triage_pending ? `<button class="btn btn-sm" data-job="triage">${esc(t("runTriage"))}</button>` : ""}</span></div>
+          <div class="stat-line"><span>${esc(t("backlogSummaries"))}</span><span class="row-gap"><b>${m.summaries_pending ?? "–"}</b>${!m.engines?.summary ? `<span class="pill pill-grey">${esc(t("notConnected2"))}</span>` : m.summaries_pending ? `<button class="btn btn-sm" data-job="summaries">${esc(t("runSummaries"))}</button>` : ""}</span></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="table-head"><div><p class="eyebrow">${esc(t("decisions"))}</p><h2>${esc(t("results", { n: state.total }))}</h2></div>
+          <div class="presets">${["", "relevant", "review", "pending", "not_relevant"].map((st) => `<button class="chip ${f.status === st ? "active" : ""}" data-status="${st}">${esc(st ? t("st_" + st) : t("all"))}</button>`).join("")}</div></div>
+        ${state.rows.length ? tableHtml() : `<div class="empty">${esc(t("noResults"))}</div>`}
+        <div class="table-foot"><span>${state.rows.length} / ${state.total}</span>
+          ${state.rows.length < state.total ? `<button class="btn btn-sm" id="moreBtn">${esc(t("loadMore"))}</button>` : ""}</div>
+      </section>
+    </div>`;
+    bindDashboard();
+  }
+
+  function kpi(status, cls, n, label, sub) {
+    return `<button class="kpi ${cls} ${state.filters.status === status ? "active" : ""}" data-status="${status}">
+      <div class="num">${n ?? 0}</div><div class="lbl">${esc(label)}</div><div class="sub">${esc(sub)}</div></button>`;
+  }
+
+  function tableHtml() {
+    const f = state.filters;
+    const th = (key, label) => {
+      if (!key) return `<th>${esc(label)}</th>`;
+      const arrow = f.sort === key ? `<span class="arrow">${f.dir === "asc" ? "▲" : "▼"}</span>` : "";
+      return `<th class="sortable" data-sort="${key}">${esc(label)} ${arrow}</th>`;
+    };
+    const sumKey = state.lang === "fr" ? "short_description_fr" : "short_description_de";
+    return `<table class="list"><thead><tr>
+      ${th("status", t("colStatus"))}${th("score", t("colScore"))}${th("docket", t("colDocket"))}${th("date", t("colDate"))}
+      ${th("chamber", t("colChamber"))}${th(null, t("colTitle"))}${th(null, t("colLang"))}${th(null, t("colWho"))}
+    </tr></thead><tbody>
+    ${state.rows.map((r) => `<tr class="row" data-open="${esc(r.decision_id)}" data-docket="${esc(r.docket_number)}">
+      <td>${statusBadge(r.status)}</td>
+      <td>${scoreHtml(r.relevance_score)}</td>
+      <td class="docket">${esc(r.docket_number)}</td>
+      <td class="nowrap">${fmtDate(r.decision_date)}</td>
+      <td class="small">${esc(r.chamber || "–")}</td>
+      <td class="title-cell"><div class="t">${esc((r.title || "").replace(/,\s*$/, ""))}</div>${r[sumKey] ? `<div class="s">${esc(r[sumKey])}</div>` : ""}</td>
+      <td><span class="tag">${esc(r.language || "–")}</span></td>
+      <td>${r.status === "pending" ? `<span class="who">–</span>` : whoHtml(r)}</td>
+    </tr>`).join("")}
+    </tbody></table>`;
+  }
+
+  function bindDashboard() {
+    const app = $("#app");
+    let timer;
+    const refresh = () => { clearTimeout(timer); timer = setTimeout(renderDashboard, 250); };
+    $("#fFrom").addEventListener("change", (e) => { state.filters.from = e.target.value; state.filters.preset = null; refresh(); });
+    $("#fTo").addEventListener("change", (e) => { state.filters.to = e.target.value; state.filters.preset = null; refresh(); });
+    $("#fQ").addEventListener("input", (e) => { state.filters.q = e.target.value; clearTimeout(timer); timer = setTimeout(async () => { await keepFocus("#fQ", renderDashboard); }, 400); });
+    $("#fFull").addEventListener("change", (e) => { state.filters.fulltext = e.target.checked; refresh(); });
+    $("#fLang").addEventListener("change", (e) => { state.filters.dlang = e.target.value; refresh(); });
+    app.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
+      const n = Number(b.dataset.preset), last = state.meta?.last_date || isoDate(new Date());
+      Object.assign(state.filters, n ? { from: addDays(last, -(n - 1)), to: last, preset: n } : { from: state.meta?.first_date || "2000-01-01", to: last, preset: 0 });
+      renderDashboard();
+    }));
+    app.querySelectorAll("[data-status]").forEach((b) => b.addEventListener("click", () => {
+      const st = b.dataset.status;
+      state.filters.status = state.filters.status === st && b.classList.contains("kpi") ? "" : st;
+      renderDashboard();
+    }));
+    app.querySelectorAll("[data-sort]").forEach((th) => th.addEventListener("click", () => {
+      const k = th.dataset.sort;
+      if (state.filters.sort === k) state.filters.dir = state.filters.dir === "asc" ? "desc" : "asc";
+      else Object.assign(state.filters, { sort: k, dir: k === "docket" ? "asc" : "desc" });
+      renderDashboard();
+    }));
+    app.querySelectorAll("tr[data-open]").forEach((tr) => tr.addEventListener("click", () => openTab(tr.dataset.open, tr.dataset.docket, true)));
+    app.querySelectorAll("[data-job]").forEach((b) => b.addEventListener("click", () => startJob(b.dataset.job)));
+    $("#moreBtn")?.addEventListener("click", async () => { await loadDashboard(true); renderDashboard(); });
+  }
+
+  async function keepFocus(sel, fn) {
+    const el = $(sel), pos = el?.selectionStart;
+    await fn();
+    const n = $(sel);
+    if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+  }
+
+  // =====================================================================
+  // DECISION VIEW (tabs)
+  // =====================================================================
+  function saveTabs() { store.set("tabs", state.tabs); store.set("active", state.active); }
+  function openTab(id, docket, navigate) {
+    if (!state.tabs.find((x) => x.id === id)) state.tabs.push({ id, docket: docket || id });
+    state.active = id;
+    saveTabs();
+    if (navigate) go("decision", id);
+  }
+  function closeTab(id) {
+    const i = state.tabs.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    state.tabs.splice(i, 1);
+    delete state.details[id];
+    if (state.active === id) state.active = state.tabs[Math.max(0, i - 1)]?.id || null;
+    saveTabs();
+    state.active ? go("decision", state.active) : go("decision");
+  }
+
+  async function getDetail(id, force = false) {
+    if (force || !state.details[id]) state.details[id] = await api("/api/decisions/" + encodeURIComponent(id));
+    const tab = state.tabs.find((x) => x.id === id);
+    if (tab) tab.docket = state.details[id].docket_number;
+    return state.details[id];
+  }
+
+  async function renderDecisionView() {
+    const app = $("#app");
+    if (!state.tabs.length) {
+      app.innerHTML = `<div class="page"><div class="card empty">${esc(t("noTabs"))}<br><br><button class="btn btn-primary" data-nav="dashboard">${esc(t("toDashboard"))}</button></div></div>`;
+      return;
+    }
+    if (!state.tabs.find((x) => x.id === state.active)) state.active = state.tabs[0].id;
+    const id = state.active;
+    let d;
+    try { d = await getDetail(id); } catch (e) {
+      app.innerHTML = `${tabsHtml()}<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`;
+      bindTabs(); return;
+    }
+    if (state.view !== "decision" || state.active !== id) return;
+    app.innerHTML = `${tabsHtml()}
+      <div class="split">
+        <section class="card viewer">${viewerHtml(d)}</section>
+        <section class="work">
+          <div class="card" id="relPanel">${relevanceHtml(d)}</div>
+          <div class="card" id="sumPanel">${summaryHtml(d)}</div>
+          <div class="card" id="chatPanel">${chatHtml(d)}</div>
+        </section>
+      </div>`;
+    bindTabs();
+    bindDecision(d);
+    const log = $(".chat-log"); if (log) log.scrollTop = log.scrollHeight;
+  }
+
+  function tabStatus(id) {
+    const d = state.details[id];
+    if (!d) return "pending";
+    const r = d.triage?.relevance_decision;
+    return !d.triage ? "pending" : r === "relevant" ? "relevant" : r === "not_relevant" ? "not_relevant" : "review";
+  }
+  function tabsHtml() {
+    const colors = { relevant: "var(--teal)", not_relevant: "var(--line-3)", review: "var(--orange)", pending: "var(--muted)" };
+    return `<div class="tabsbar">${state.tabs.map((x) => `<div class="tab ${x.id === state.active ? "active" : ""}" data-tab="${esc(x.id)}" role="tab">
+      <span class="dot" style="background:${colors[tabStatus(x.id)]}"></span>${esc(x.docket)}
+      <button class="x" data-close="${esc(x.id)}" aria-label="close">×</button></div>`).join("")}</div>`;
+  }
+  function bindTabs() {
+    document.querySelectorAll("[data-tab]").forEach((el) => el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-close]")) return;
+      state.active = el.dataset.tab; saveTabs(); go("decision", state.active);
+    }));
+    document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => closeTab(b.dataset.close)));
+  }
+
+  // ----- left: raw data viewer (read-only, like bger.ch) -----
+  const HEAD = {
+    de: ["Sachverhalt:", "Erwägungen:", "Dispositiv"], fr: ["Faits :", "Considérant en droit :", "Dispositif"],
+    it: ["Fatti:", "Diritto:", "Dispositivo"],
+  };
+  function closing(dispositiv) {   // place, date and signatures after the numbered orders
+    const ps = String(dispositiv || "").split(/\n\s*\n/);
+    const i = ps.findIndex((p) => /^(Lausanne|Luzern|Lucerne|Losanna|Lucerna)\b/.test(p.trim()));
+    return i < 0 ? "" : ps.slice(i).join("\n\n");
+  }
+  function paras(text) { return String(text || "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean).map((p) => `<p>${esc(p)}</p>`).join(""); }
+
+  function viewerHtml(d) {
+    const h = HEAD[d.language] || HEAD.de;
+    const cons = d.considerations || [];
+    const structured = d.rubrum || d.sachverhalt || cons.length || d.dispositiv;
+    let body;
+    if (structured) {
+      body = `
+        <div class="court-head">Bundesgericht · Tribunal fédéral · Tribunale federale · Tribunal federal</div>
+        <div class="rubrum">${paras(d.rubrum?.replace(/^(Bundesgericht|Tribunal fédéral|Tribunale federale|Tribunal federal)\s*/gm, ""))}</div>
+        ${d.regeste ? `<h4>Regeste</h4>${paras(d.regeste)}` : ""}
+        ${d.sachverhalt ? `<h4>${esc(h[0])}</h4>${paras(d.sachverhalt)}` : ""}
+        ${cons.length ? `<h4>${esc(h[1])}</h4>` + cons.map((c) => `<div class="erw" style="margin-left:${(c.depth - 1) * 16}px"><span class="en">${esc(c.e_number)}.</span>${esc(c.text) || ""}</div>`).join("")
+          : d.erwaegungen ? `<h4>${esc(h[1])}</h4>${paras(d.erwaegungen)}` : ""}
+        ${d.dispositiv ? `<h4>${esc(h[2])}</h4>` + ((d.dispositiv_orders || []).length
+          ? d.dispositiv_orders.map((o, i) => `<div class="order"><b>${i + 1}.</b><span>${esc(o)}</span></div>`).join("") + `<div class="muted" style="margin-top:14px">${paras(closing(d.dispositiv))}</div>`
+          : paras(d.dispositiv)) : ""}`;
+    } else {
+      body = `<p class="muted">${esc(t("noStructure"))}</p><div style="white-space:pre-wrap">${esc(d.full_text || "")}</div>`;
+    }
+    const cites = (d.citations || []).map((c) => c.cited_decision_id
+      ? `<button class="cite linked" data-cite="${esc(c.cited_decision_id)}" data-cdocket="${esc(c.cited_docket || c.cited_ref)}">${esc(c.cited_ref)}</button>`
+      : `<span class="cite">${esc(c.cited_ref)}</span>`).join("");
+    return `
+      <div class="viewer-head">
+        <div class="row-gap" style="justify-content:space-between">
+          <span class="readonly-note">🔒 ${esc(t("readOnly"))}</span>
+          <span class="row-gap">
+            ${d.canonical_url ? `<a class="btn btn-sm" href="${esc(d.canonical_url)}" target="_blank" rel="noopener">${esc(t("openOcl"))} ↗</a>` : ""}
+            ${d.source_url ? `<a class="btn btn-sm" href="${esc(d.source_url)}" target="_blank" rel="noopener">${esc(t("openBger"))} ↗</a>` : ""}
+          </span>
+        </div>
+        <h2 style="margin-top:10px">${esc((state.lang === "fr" ? d.citation_string_fr : d.citation_string_de) || d.docket_number)}</h2>
+        <div class="muted">${esc((d.title || "").replace(/,\s*$/, ""))}</div>
+        <div class="meta-grid">
+          <div><span>${esc(t("mDecided"))}</span>${fmtDate(d.decision_date)}</div>
+          <div><span>${esc(t("mPublished"))}</span>${fmtDate(d.publication_date)}</div>
+          <div><span>${esc(t("mLang"))}</span>${esc(langLabel(d.language))}</div>
+          <div><span>${esc(t("mChamber"))}</span>${esc(d.chamber || "–")}</div>
+          <div><span>${esc(t("mOutcome"))}</span>${esc(outcomeLabel(d.outcome))}</div>
+          <div><span>${esc(t("mLower"))}</span>${esc(d.appealed_court_raw || "–")}</div>
+        </div>
+      </div>
+      <div class="doc">${body}
+        ${cites ? `<h4>${esc(t("citedDecisions"))}</h4><div class="cites">${cites}</div>` : ""}
+      </div>`;
+  }
+
+  // ----- right: relevance -----
+  function relevanceHtml(d) {
+    const tr = d.triage;
+    const status = tabStatus(d.decision_id);
+    const head = `<div class="panel-head"><div><p class="eyebrow">${esc(t("relevance"))}</p></div>
+      <button class="btn btn-teal btn-sm" id="relBtn">${esc(t("changeRelevance"))}</button></div>`;
+    if (!tr) return `${head}<div class="panel-body"><div class="rel-top">${statusBadge("pending")}</div><div class="notice">${esc(t("noTriage"))}</div></div>`;
+    let hits = [];
+    try { hits = Array.isArray(tr.hits) ? tr.hits : (typeof tr.hits === "string" ? JSON.parse(tr.hits) : []); } catch { hits = []; }
+    const manual = tr.decision_block && !!tr.decided_by;
+    const lockLbl = tr.decision_block ? `<span class="lock">🔒 ${esc(manual ? t("locked") : t("lockedRef"))}</span>` : "";
+    const explanation = tr.explanation || tr.reason;
+    return `${head}<div class="panel-body">
+      <div class="rel-top">
+        <div class="rel-score">${tr.relevance_score !== null && tr.relevance_score !== undefined ? Math.round(tr.relevance_score) : "–"}<small> / 100</small></div>
+        ${statusBadge(status)} ${lockLbl}
+      </div>
+      <dl class="kv">
+        <dt>${esc(t("decidedBy"))}</dt><dd>${whoHtml(tr)}</dd>
+        <dt>${esc(t("updated"))}</dt><dd>${fmtDateTime(tr.updated_at)}</dd>
+        ${tr.rules_version && !manual ? `<dt>${esc(t("rules"))}</dt><dd>${esc(tr.rules_version)}</dd>` : ""}
+        ${tr.manual_comment ? `<dt>${esc(t("comment"))}</dt><dd>${esc(tr.manual_comment)}</dd>` : ""}
+      </dl>
+      ${explanation ? `<div class="explain"><b>${esc(t("why"))}:</b> ${esc(explanation)}</div>` : ""}
+      ${hits.length ? `<div class="hits">${hits.slice(0, 10).map((h) => `<span class="hit">${esc(h.term ?? h)}${h.count ? ` ×${h.count}` : ""}</span>`).join("")}</div>` : ""}
+    </div>`;
+  }
+
+  // ----- right: summary -----
+  function summaryHtml(d) {
+    const s = (d.summaries || [])[0];
+    const status = tabStatus(d.decision_id);
+    const sl = state.summaryLang[d.decision_id] || state.lang;
+    const seg = `<div class="seg"><button data-slang="de" class="${sl === "de" ? "active" : ""}">DE</button><button data-slang="fr" class="${sl === "fr" ? "active" : ""}">FR</button></div>`;
+    const canGenerate = status === "relevant" && !s && !!state.meta?.engines?.summary;
+    const head = `<div class="panel-head"><div><p class="eyebrow">${esc(t("summary"))}</p></div>
+      <div class="row-gap">${s ? seg : ""}
+        ${canGenerate ? `<button class="btn btn-sm" id="genBtn">${esc(t("generate"))}</button>` : ""}
+        ${status === "relevant" || s ? `<button class="btn btn-sm" id="editBtn">${esc(t("edit"))}</button>` : ""}</div></div>`;
+    if (!s) return `${head}<div class="panel-body"><div class="notice">${esc(status === "not_relevant" ? t("summaryNotRelevant") : t("noSummary"))}</div></div>`;
+    const text = sl === "fr" ? s.short_description_fr : s.short_description_de;
+    return `${head}<div class="panel-body">
+      <div class="summary-text">${esc(text || "–")}</div>
+      <div class="summary-meta">
+        <span>${esc(t("author"))}: <b>${esc(s.author || "–")}</b></span>
+        <span>${esc(t("updated"))}: ${fmtDateTime(s.updated_at)}</span>
+        ${s.summary_block ? `<span class="lock">🔒 ${esc(t("locked"))}</span>` : `<span>🤖 ${esc(t("whoAi"))}</span>`}
+      </div></div>`;
+  }
+
+  // ----- right: chat -----
+  function mdLite(text) {
+    const lines = esc(text).split("\n");
+    let html = "", inList = false;
+    for (const raw of lines) {
+      const line = raw.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+      const li = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)/);
+      if (li) { if (!inList) { html += "<ul>"; inList = true; } html += `<li>${li[1]}</li>`; continue; }
+      if (inList) { html += "</ul>"; inList = false; }
+      if (line.trim()) html += `<p>${line}</p>`;
+    }
+    return html + (inList ? "</ul>" : "");
+  }
+  function chatHtml(d) {
+    const msgs = state.chats[d.decision_id] || [];
+    const configured = state.meta?.apertus?.configured;
+    const log = msgs.length
+      ? msgs.map((m) => `<div class="msg ${m.role}">${m.pending ? `<span class="typing"><i></i><i></i><i></i></span>` : mdLite(m.content)}
+          ${(m.actions || []).length ? `<div class="acts">${m.actions.map((a) => `<span class="pill ${a.ok ? "pill-teal" : "pill-orange"}">${esc(a.tool)} ${esc(t("toolRan"))}</span>`).join("")}</div>` : ""}</div>`).join("")
+      : `<div class="msg system">${esc(configured ? t("chatHello") : t("chatNotConfigured"))}</div>`;
+    return `<div class="panel-head"><div><p class="eyebrow">${esc(t("assistant"))}</p><div class="small muted">${esc(t("assistantSub"))}${configured ? ` · ${esc(state.meta.apertus.model)}` : ""}</div></div>
+        <span class="pill ${configured ? "pill-teal" : "pill-grey"}">${esc(configured ? t("connected") : t("notConnected"))}</span></div>
+      <div class="chat">
+        <div class="chat-log">${log}</div>
+        ${msgs.length || !configured ? "" : `<div class="suggest">${["sug1", "sug2", "sug3"].map((k) => `<button class="chip" data-sug="${k}">${esc(t(k))}</button>`).join("")}</div>`}
+        <form class="chat-input" id="chatForm"><textarea id="chatIn" placeholder="${esc(t("chatPh"))}"></textarea><button class="btn btn-primary" type="submit">${esc(t("send"))}</button></form>
+      </div>`;
+  }
+
+  async function sendChat(d, text) {
+    text = text.trim();
+    if (!text) return;
+    const id = d.decision_id;
+    const msgs = (state.chats[id] = state.chats[id] || []);
+    msgs.push({ role: "user", content: text });
+    msgs.push({ role: "assistant", pending: true, content: "" });
+    redrawPanel("chatPanel", chatHtml(d), d);
+    try {
+      const res = await api("/api/chat", { method: "POST", body: {
+        messages: msgs.filter((m) => !m.pending && m.role !== "system").map((m) => ({ role: m.role, content: m.content })),
+        decision_id: id, lang: state.lang } });
+      msgs.pop();
+      if (res.error === "not_configured") msgs.push({ role: "system", content: t("chatNotConfigured") });
+      else if (res.error && !res.reply) msgs.push({ role: "system", content: "⚠ " + res.error });
+      else msgs.push({ role: "assistant", content: res.reply || "…", actions: res.actions || [] });
+      if ((res.actions || []).some((a) => a.write && a.ok)) pollJob();
+    } catch (e) {
+      msgs.pop();
+      msgs.push({ role: "system", content: "⚠ " + e.message });
+    }
+    if (state.active === id && state.view === "decision") redrawPanel("chatPanel", chatHtml(d), d);
+  }
+
+  function redrawPanel(panelId, html, d) {
+    const el = document.getElementById(panelId);
+    if (!el) return;
+    el.innerHTML = html;
+    bindDecision(d, panelId);
+    const log = $(".chat-log"); if (log && panelId === "chatPanel") log.scrollTop = log.scrollHeight;
+  }
+
+  function bindDecision(d, only) {
+    const scope = only ? document.getElementById(only) : document;
+    if (!only) {
+      document.querySelectorAll("[data-cite]").forEach((b) => b.addEventListener("click", () => openTab(b.dataset.cite, b.dataset.cdocket, true)));
+    }
+    scope.querySelector("#relBtn")?.addEventListener("click", () => relevanceModal(d));
+    scope.querySelector("#editBtn")?.addEventListener("click", () => summaryModal(d));
+    scope.querySelector("#genBtn")?.addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api(`/api/decisions/${encodeURIComponent(d.decision_id)}/summary/generate`, { method: "POST" });
+        toast(t("sum_" + r.status), r.status === "created" ? "ok" : "error");
+        await refreshDecision(d.decision_id);
+      } catch (err) { toast(err.message, "error"); e.target.disabled = false; }
+    });
+    scope.querySelectorAll("[data-slang]").forEach((b) => b.addEventListener("click", () => {
+      state.summaryLang[d.decision_id] = b.dataset.slang;
+      redrawPanel("sumPanel", summaryHtml(d), d);
+    }));
+    scope.querySelectorAll("[data-sug]").forEach((b) => b.addEventListener("click", () => sendChat(d, t(b.dataset.sug))));
+    const form = scope.querySelector("#chatForm");
+    if (form) {
+      const input = scope.querySelector("#chatIn");
+      form.addEventListener("submit", (e) => { e.preventDefault(); const v = input.value; input.value = ""; sendChat(d, v); });
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
+    }
+  }
+
+  async function refreshDecision(id) {
+    await getDetail(id, true);
+    state.stats = null;
+    refreshMeta();
+    if (state.view === "decision" && state.active === id) renderDecisionView();
+  }
+
+  // ----- modals -----
+  function modal({ title, intro, body, wide, onSave }) {
+    const root = $("#modalRoot");
+    root.innerHTML = `<div class="modal-backdrop"><div class="modal ${wide ? "modal-wide" : ""}" role="dialog" aria-modal="true">
+      <div class="modal-head"><h2>${esc(title)}</h2>${intro ? `<p class="muted" style="margin:6px 0 0">${esc(intro)}</p>` : ""}</div>
+      <div class="modal-body">${body}</div>
+      <div class="modal-foot"><button class="btn btn-ghost" data-m="cancel">${esc(t("cancel"))}</button><button class="btn btn-primary" data-m="save">${esc(t("save"))}</button></div>
+    </div></div>`;
+    const close = () => { root.innerHTML = ""; document.removeEventListener("keydown", onKey); };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    document.addEventListener("keydown", onKey);
+    root.querySelector('[data-m="cancel"]').addEventListener("click", close);
+    root.querySelector(".modal-backdrop").addEventListener("mousedown", (e) => { if (e.target.classList.contains("modal-backdrop")) close(); });
+    root.querySelector('[data-m="save"]').addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try { if ((await onSave(root)) !== false) close(); else e.target.disabled = false; }
+      catch (err) { toast(err.message, "error"); e.target.disabled = false; }
+    });
+    return root;
+  }
+
+  function relevanceModal(d) {
+    const current = d.triage?.relevance_decision === "relevant";
+    const root = modal({
+      title: t("mRelTitle") + " · " + d.docket_number, intro: t("mRelIntro"),
+      body: `
+        <label class="option ${current ? "" : "selected"}"><input type="radio" name="rel" value="0" ${current ? "" : "checked"}><span><b>${esc(t("optNot"))}</b><span class="muted small">${esc(t("optNotDesc"))}</span></span></label>
+        <label class="option ${current ? "selected" : ""}"><input type="radio" name="rel" value="1" ${current ? "checked" : ""}><span><b>${esc(t("optRelevant"))}</b><span class="muted small">${esc(t("optRelevantDesc"))}</span></span></label>
+        <div class="field"><label>${esc(t("comment"))}</label><textarea class="area" id="relComment" placeholder="${esc(t("commentPh"))}" style="min-height:70px">${esc(d.triage?.manual_comment || "")}</textarea></div>
+        <div class="small muted">👤 ${esc(state.user)}</div>`,
+      onSave: async (r) => {
+        const relevant = r.querySelector('input[name="rel"]:checked').value === "1";
+        const res = await api(`/api/decisions/${encodeURIComponent(d.decision_id)}/relevance`, { method: "POST",
+          body: { relevant, comment: r.querySelector("#relComment").value } });
+        toast(t("tRelSaved") + " " + t("sum_" + res.summary.status), res.summary.status === "engine_unavailable" ? "warn" : "ok", 7000);
+        await refreshDecision(d.decision_id);
+      },
+    });
+    root.querySelectorAll(".option").forEach((o) => o.addEventListener("change", () => {
+      root.querySelectorAll(".option").forEach((x) => x.classList.toggle("selected", x.querySelector("input").checked));
+    }));
+  }
+
+  function summaryModal(d) {
+    const s = (d.summaries || [])[0] || {};
+    modal({
+      title: t("mSumTitle") + " · " + d.docket_number, intro: t("mSumIntro", { user: state.user }), wide: true,
+      body: `<div class="two-col">
+        <div class="field"><label>${esc(t("german"))}</label><textarea class="area" id="sumDe" style="min-height:260px">${esc(s.short_description_de || "")}</textarea></div>
+        <div class="field"><label>${esc(t("french"))}</label><textarea class="area" id="sumFr" style="min-height:260px">${esc(s.short_description_fr || "")}</textarea></div></div>`,
+      onSave: async (r) => {
+        const de = r.querySelector("#sumDe").value.trim(), fr = r.querySelector("#sumFr").value.trim();
+        if (!de || !fr) { toast(t("bothRequired"), "error"); return false; }
+        await api(`/api/decisions/${encodeURIComponent(d.decision_id)}/summary`, { method: "PUT", body: { de, fr } });
+        toast(t("tSumSaved"));
+        await refreshDecision(d.decision_id);
+      },
+    });
+  }
+
+  // =====================================================================
+  // SETTINGS
+  // =====================================================================
+  async function renderSettings() {
+    const app = $("#app");
+    try { state.settings = await api("/api/settings"); } catch (e) { app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`; return; }
+    if (state.view !== "settings") return;
+    const s = state.settings;
+    const cfgCard = (title, desc, c) => `<div class="card card-pad">
+      <p class="eyebrow">${esc(t("navSettings"))}</p><h2>${esc(title)}</h2>
+      <p class="muted">${esc(desc)}</p>
+      <div class="row-gap"><span class="pill pill-orange">${esc(t("cfgNext"))}</span>
+        <span class="small muted">${esc(t("cfgFile"))}: <span class="cfg-file">${esc(c.file)}</span></span></div>
+      <p class="row-gap small" style="margin:12px 0 0"><span class="pill ${c.connected ? "pill-teal" : "pill-grey"}">${esc(c.connected ? t("engineConnected") : t("notConnected2"))}</span>
+        <span class="muted">${c.connected ? `${esc(t("cfgEngine"))}: <span class="cfg-file">${esc(c.engine)}</span>` : esc(t("engineNotConnected", { env: c.env }))}</span></p></div>`;
+    app.innerHTML = `<div class="page" style="max-width:1100px">
+      <div><p class="eyebrow">${esc(t("navSettings"))}</p><h1 style="font-size:28px">${esc(t("settingsTitle"))}</h1><p class="muted" style="margin:4px 0 0">${esc(t("settingsSub"))}</p></div>
+      <div class="settings-grid">
+        ${cfgCard(t("cfgTriage"), t("cfgTriageDesc"), s.triage)}
+        ${cfgCard(t("cfgSummary"), t("cfgSummaryDesc"), s.summary)}
+        <div class="card card-pad"><p class="eyebrow">${esc(t("userTitle"))}</p><h2>${esc(t("userTitle"))}</h2>
+          <p class="muted">${esc(t("userDesc"))}</p>
+          <form class="row-gap" id="userForm"><input class="input grow" id="userIn" value="${esc(state.user)}" maxlength="80" aria-label="${esc(t("userName"))}"><button class="btn btn-primary" type="submit">${esc(t("save"))}</button></form></div>
+        <div class="card card-pad"><p class="eyebrow">${esc(t("apertusTitle"))}</p><h2>${esc(t("apertusTitle"))}</h2>
+          <p class="row-gap" style="margin:10px 0"><span class="pill ${s.apertus.configured ? "pill-teal" : "pill-grey"}">${esc(s.apertus.configured ? t("connected") : t("notConnected"))}</span>
+            ${s.apertus.configured ? `<span class="small">${esc(t("model"))}: <span class="cfg-file">${esc(s.apertus.model)}</span></span>` : ""}</p>
+          <p class="muted small">${esc(t("apertusHelp"))}</p></div>
+      </div></div>`;
+    $("#userForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const v = $("#userIn").value.trim();
+      if (!v) return;
+      state.user = v; store.set("user", v); applyStaticTexts();
+      toast(t("userSaved", { name: v }));
+    });
+  }
+
+  // =====================================================================
+  // JOBS (sync / triage / summaries)
+  // =====================================================================
+  async function startJob(kind) {
+    try {
+      const job = await api("/api/jobs/" + kind, { method: "POST", body: kind === "sync" ? { n: 5 } : {} });
+      if (kind === "sync") toast(t("tSyncStarted"));
+      state.job = job; showJob(); pollJob();
+    } catch (e) { toast(e.status === 409 ? t("tBusy") : e.message, "error"); }
+  }
+  function jobLabel(job) {
+    const name = { sync: t("jobSync"), triage: t("jobTriage"), summaries: t("jobSummaries") }[job.kind] || job.kind;
+    const step = job.step?.startsWith("Triage") ? t("jobTriage") : job.step?.startsWith("Summary") ? t("jobSummaries") : job.step?.startsWith("Import") ? "Import" : "";
+    return `${name}${step && step !== name ? " · " + step : ""}${job.total ? ` ${job.done}/${job.total}` : ""}…`;
+  }
+  function showJob() {
+    const running = state.job && state.job.state === "running";
+    $("#jobPill").classList.toggle("hidden", !running);
+    $("#syncBtn").disabled = !!running;
+    if (running) $("#jobText").textContent = jobLabel(state.job);
+  }
+  function pollJob() {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = setTimeout(async () => {
+      try {
+        const { job } = await api("/api/jobs/current");
+        const wasRunning = state.job?.state === "running";
+        state.job = job; showJob();
+        if (job && job.state === "running") return pollJob();
+        if (job && wasRunning) jobFinished(job);
+      } catch { pollJob(); }
+    }, 1200);
+  }
+  function jobFinished(job) {
+    if (job.state === "error") { toast(t("tJobError", { e: job.error }), "error", 9000); }
+    else {
+      const r = job.result || {}, tr = r.triage, sm = r.summaries;
+      const parts = [];
+      if (r.sync) parts.push(t("tSyncImported", { imp: r.sync.imported ?? 0 }));
+      if (tr && !tr.not_connected) parts.push(t("tAnalysed", { ana: tr.analysed ?? 0, rel: tr.relevant ?? 0, rev: tr.review ?? 0 }));
+      if (sm && !sm.not_connected) parts.push(t("tSummariesCreated", { sum: sm.created ?? 0 }));
+      if (parts.length) toast(parts.join(" "), "ok", 9000);
+      if (tr?.not_connected) toast(t("tTriageNotConnected", { n: tr.pending ?? 0 }), "warn", 9000);
+      if (sm?.not_connected && (sm.pending ?? 0) > 0) toast(t("tSummaryNotConnected", { n: sm.pending }), "warn", 9000);
+    }
+    state.details = {};
+    refreshMeta().then(() => {
+      // keep a preset range ("30 days", "all") anchored to the newest decision
+      const f = state.filters;
+      if (f && f.preset !== null && f.preset !== undefined && state.meta?.last_date) {
+        const last = state.meta.last_date;
+        Object.assign(f, f.preset ? { from: addDays(last, -(f.preset - 1)), to: last } : { from: state.meta.first_date, to: last });
+      }
+      state.stats = null; render();
+    });
+  }
+
+  async function refreshMeta() {
+    try { state.meta = await api("/api/meta"); } catch { /* keep old */ }
+    return state.meta;
+  }
+
+  // =====================================================================
+  // init
+  // =====================================================================
+  document.addEventListener("click", (e) => {
+    const nav = e.target.closest("[data-nav]");
+    if (nav && !e.target.closest(".langswitch")) {
+      const v = nav.dataset.nav;
+      go(v === "decision" ? "decision" : v, v === "decision" ? state.active : null);
+    }
+  });
+  document.querySelectorAll(".langswitch button").forEach((b) => b.addEventListener("click", () => {
+    state.lang = b.dataset.lang; store.set("lang", state.lang); render();
+  }));
+  $("#syncBtn").addEventListener("click", () => startJob("sync"));
+  window.addEventListener("hashchange", route);
+
+  (async function init() {
+    applyStaticTexts();
+    await refreshMeta();
+    if (state.meta?.job?.state === "running") { state.job = state.meta.job; showJob(); pollJob(); }
+    route();
+  })();
+})();
