@@ -7,6 +7,7 @@ Serves the single-page UI from ./static and a JSON API under /api.
 The current user is sent by the UI in the X-User header (simulated users, see Settings).
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -88,7 +89,8 @@ async def set_relevance(request):
     decision_id = request.path_params["decision_id"]
     if not actions.resolve(decision_id):
         return _error("Decision not found", 404)
-    result = actions.change_relevance(decision_id, body["relevant"], _user(request), body.get("comment"))
+    result = await asyncio.to_thread(
+        actions.change_relevance, decision_id, body["relevant"], _user(request), body.get("comment"))
     return JSON(result)
 
 
@@ -104,7 +106,20 @@ async def save_summary(request):
 
 
 async def generate_summary(request):
-    return JSON(actions.generate_summary(request.path_params["decision_id"]))
+    decision_id = request.path_params["decision_id"]
+    if not actions.resolve(decision_id):
+        return _error("Decision not found", 404)
+    body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+    form = body.get("form") if isinstance(body, dict) else None
+    result = await asyncio.to_thread(actions.generate_summary, decision_id, True, form)
+    return JSON(result)
+
+
+async def delete_summary(request):
+    decision_id = request.path_params["decision_id"]
+    if not actions.resolve(decision_id):
+        return _error("Decision not found", 404)
+    return JSON(actions.delete_generated_summary(decision_id))
 
 
 async def start_job(request):
@@ -130,8 +145,9 @@ async def current_job(request):
 
 async def chat_endpoint(request):
     body = await request.json()
-    result = chat.reply(body.get("messages") or [], lang=body.get("lang", "de"),
-                        user=_user(request), decision_id=body.get("decision_id"))
+    result = await asyncio.to_thread(
+        chat.reply, body.get("messages") or [], lang=body.get("lang", "de"),
+        user=_user(request), decision_id=body.get("decision_id"))
     return JSON(result)
 
 
@@ -142,8 +158,18 @@ async def settings(request):
         "summary": {"file": str(summary_service.CONFIG_FILE.relative_to(BASE)), "env": summary_engine.ENV,
                     "engine": summary_engine.engine_name(), "connected": summary_engine.connected()},
         "apertus": {"configured": apertus.configured(), "model": apertus.model_name(),
+                    "models": apertus.available_models(),
                     "base_url": apertus.settings()["base_url"]},
     })
+
+
+async def set_apertus_model(request):
+    body = await request.json()
+    try:
+        name = apertus.set_model(body.get("model") or "")
+    except apertus.ApertusError as exc:
+        return _error(str(exc))
+    return JSON({"model": name, "models": apertus.available_models()})
 
 
 async def health(request):
@@ -158,11 +184,13 @@ routes = [
     Route("/api/decisions/{decision_id}", decision),
     Route("/api/decisions/{decision_id}/relevance", set_relevance, methods=["POST"]),
     Route("/api/decisions/{decision_id}/summary", save_summary, methods=["PUT"]),
+    Route("/api/decisions/{decision_id}/summary", delete_summary, methods=["DELETE"]),
     Route("/api/decisions/{decision_id}/summary/generate", generate_summary, methods=["POST"]),
     Route("/api/jobs/current", current_job),
     Route("/api/jobs/{kind}", start_job, methods=["POST"]),
     Route("/api/chat", chat_endpoint, methods=["POST"]),
     Route("/api/settings", settings),
+    Route("/api/settings/model", set_apertus_model, methods=["POST"]),
     Mount("/", StaticFiles(directory=BASE / "static", html=True), name="static"),
 ]
 

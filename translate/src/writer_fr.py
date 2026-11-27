@@ -40,7 +40,13 @@ def build_messages(
             "own_draft": own_draft,
             "findings": repair_findings,
         }
-    if force_full_text:
+    wrong_language = any((f or {}).get("error_code") == "WRONG_LANGUAGE" for f in (repair_findings or []))
+    if wrong_language:
+        payload["instruction"] = (
+            "La version précédente n'est pas en français. "
+            "Réécris la notice complète en français et ne recopie aucune phrase de l'original."
+        )
+    elif force_full_text:
         payload["instruction"] = (
             "La réponse précédente était trop courte ou invalide. "
             "Le champ text doit contenir la notice française complète, pas un mot d'exemple."

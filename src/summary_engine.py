@@ -1,10 +1,10 @@
 """
 Summaries - INTEGRATION POINT for the colleagues' summary function.
 
-The web app contains no summary logic of its own. Connect the function later by setting
-in .env:
+The web app contains no summary logic of its own. The connected function is
+summary_v9.summarise (V9 pipeline in translate/). Set in .env:
 
-    SUMMARY_ENGINE=package.module:function
+    SUMMARY_ENGINE=summary_v9:summarise
 
 Contract of that function:
 

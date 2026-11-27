@@ -28,6 +28,38 @@ def _covered(text: str, quote: str) -> bool:
     return hits >= max(1, len(toks) // 3)
 
 
+# Closed function words. "des" is omitted: it is both the French article and the German genitive.
+_DE_MARKERS = frozenset(
+    "der die das und nicht ist sind ein eine einem einer mit auf für von dem den wird wurde "
+    "dass sowie gegen nach bei zum zur im hat haben diese dieser dieses auch nur noch schon "
+    "wenn weil oder als aus am vom beim dessen deren bundesgericht beschwerde".split()
+)
+_FR_MARKERS = frozenset(
+    "le la les une un dans pour avec est sont que qui du au aux cette ces sur par il elle ne "
+    "pas plus aussi dont ce se son sa ses leur leurs arrêt arret recours tribunal entre sous "
+    "chez ou ete été confirme rejette retient".split()
+)
+
+
+def _marker_counts(text: str) -> tuple[int, int]:
+    tokens = re.findall(r"[a-zäöüàâçéèêëïîôùûœ]+", (text or "").lower())
+    de = sum(1 for token in tokens if token in _DE_MARKERS)
+    fr = sum(1 for token in tokens if token in _FR_MARKERS)
+    return de, fr
+
+
+def output_language(text: str) -> str:
+    """'de', 'fr', or '' when the prose is too short or mixed to call."""
+    de, fr = _marker_counts(text)
+    if de < 4 and fr < 4:
+        return ""
+    if fr >= de + 2:
+        return "fr"
+    if de >= fr + 2:
+        return "de"
+    return ""
+
+
 def _same_language_check(manifest: SelectionManifest, language: str) -> bool:
     source = (manifest.source_language or "").lower()
     if not source or source == "unknown":
@@ -58,6 +90,28 @@ def deterministic_findings(
                 error_code="EMPTY_OUTPUT",
                 severity="major",
                 detail="Leere oder unbrauchbar kurze Modellantwort.",
+            )
+        )
+        return findings
+
+    detected = output_language(text)
+    if language in {"de", "fr"} and detected and detected != language:
+        if language == "de":
+            detail = (
+                "Der Beitrag ist nicht auf Deutsch. Schreibe ihn vollständig neu auf Deutsch. "
+                "Übernimm keine Sätze aus dem Original."
+            )
+        else:
+            detail = (
+                "La notice n'est pas en français. Réécris-la entièrement en français. "
+                "Ne recopie aucune phrase de l'original."
+            )
+        findings.append(
+            VerificationFinding(
+                target_language=language,
+                error_code="WRONG_LANGUAGE",
+                severity="major",
+                detail=detail,
             )
         )
         return findings

@@ -256,6 +256,9 @@ body:has(.page-browser) #app { flex: 1; min-height: 0; display: flex; flex-direc
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .seg button { border: 0; background: var(--surface); padding: 4px 10px; font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; }
 .seg button.active { background: var(--teal-tint); color: var(--teal); }
+.modal-compact { width: min(420px, 100%); }
+.form-choices { display: flex; flex-direction: column; gap: 8px; }
+.form-choices .option { width: 100%; text-align: left; background: var(--surface); font: inherit; }
 .summary-text { font-size: 14px; line-height: 1.65; white-space: pre-wrap; }
 .summary-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; font-size: 12px; color: var(--muted); }
 .notice { padding: 12px 14px; border-radius: var(--radius); background: var(--surface-2); border: 1px dashed var(--line-3); color: var(--muted); font-size: 13px; }

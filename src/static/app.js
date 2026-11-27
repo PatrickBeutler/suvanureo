@@ -20,6 +20,7 @@
     details: {},                            // decision_id -> detail
     chats: {},                              // decision_id -> [{role, content, actions}]
     summaryLang: {},                        // decision_id -> 'de' | 'fr'
+    summaryForm: {},                        // decision_id -> 'A' | 'B' | 'C'
     job: null, pollTimer: null,
     settings: null,
   };
@@ -542,10 +543,11 @@
     const status = tabStatus(d.decision_id);
     const sl = state.summaryLang[d.decision_id] || state.lang;
     const seg = `<div class="seg"><button data-slang="de" class="${sl === "de" ? "active" : ""}">DE</button><button data-slang="fr" class="${sl === "fr" ? "active" : ""}">FR</button></div>`;
-    const canGenerate = status === "relevant" && !s && !!state.meta?.engines?.summary;
+    const locked = !!(s && s.summary_block);
     const head = `<div class="panel-head"><div><p class="eyebrow">${esc(t("summary"))}</p></div>
       <div class="row-gap">${s ? seg : ""}
-        ${canGenerate ? `<button class="btn btn-sm" id="genBtn">${esc(t("generate"))}</button>` : ""}
+        ${locked ? "" : `<button class="btn btn-sm" id="genBtn">${esc(t("generate"))}</button>`}
+        ${s && !locked ? `<button class="btn btn-sm" id="delBtn">${esc(t("deleteSummary"))}</button>` : ""}
         ${status === "relevant" || s ? `<button class="btn btn-sm" id="editBtn">${esc(t("edit"))}</button>` : ""}</div></div>`;
     if (!s) return `${head}<div class="panel-body"><div class="notice">${esc(status === "not_relevant" ? t("summaryNotRelevant") : t("noSummary"))}</div></div>`;
     const text = sl === "fr" ? s.short_description_fr : s.short_description_de;
@@ -626,13 +628,16 @@
     }
     scope.querySelector("#relBtn")?.addEventListener("click", () => relevanceModal(d));
     scope.querySelector("#editBtn")?.addEventListener("click", () => summaryModal(d));
-    scope.querySelector("#genBtn")?.addEventListener("click", async (e) => {
-      e.target.disabled = true;
+    scope.querySelector("#genBtn")?.addEventListener("click", () => formModal(d));
+    scope.querySelector("#delBtn")?.addEventListener("click", async (e) => {
+      if (!window.confirm(t("confirmDeleteSummary"))) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
       try {
-        const r = await api(`/api/decisions/${encodeURIComponent(d.decision_id)}/summary/generate`, { method: "POST" });
-        toast(t("sum_" + r.status), r.status === "created" ? "ok" : "error");
+        await api(`/api/decisions/${encodeURIComponent(d.decision_id)}/summary`, { method: "DELETE" });
+        toast(t("sum_removed"));
         await refreshDecision(d.decision_id);
-      } catch (err) { toast(err.message, "error"); e.target.disabled = false; }
+      } catch (err) { toast(err.message, "error"); btn.disabled = false; }
     });
     scope.querySelectorAll("[data-slang]").forEach((b) => b.addEventListener("click", () => {
       state.summaryLang[d.decision_id] = b.dataset.slang;
@@ -655,12 +660,12 @@
   }
 
   // ----- modals -----
-  function modal({ title, intro, body, wide, onSave }) {
+  function modal({ title, intro, body, wide, compact, saveLabel, onSave }) {
     const root = $("#modalRoot");
-    root.innerHTML = `<div class="modal-backdrop"><div class="modal ${wide ? "modal-wide" : ""}" role="dialog" aria-modal="true">
+    root.innerHTML = `<div class="modal-backdrop"><div class="modal ${wide ? "modal-wide" : ""} ${compact ? "modal-compact" : ""}" role="dialog" aria-modal="true">
       <div class="modal-head"><h2>${esc(title)}</h2>${intro ? `<p class="muted" style="margin:6px 0 0">${esc(intro)}</p>` : ""}</div>
       <div class="modal-body">${body}</div>
-      <div class="modal-foot"><button class="btn btn-ghost" data-m="cancel">${esc(t("cancel"))}</button><button class="btn btn-primary" data-m="save">${esc(t("save"))}</button></div>
+      <div class="modal-foot"><button class="btn btn-ghost" data-m="cancel">${esc(t("cancel"))}</button><button class="btn btn-primary" data-m="save">${esc(saveLabel || t("save"))}</button></div>
     </div></div>`;
     const close = () => { root.innerHTML = ""; document.removeEventListener("keydown", onKey); };
     const onKey = (e) => { if (e.key === "Escape") close(); };
@@ -673,6 +678,36 @@
       catch (err) { toast(err.message, "error"); e.target.disabled = false; }
     });
     return root;
+  }
+
+  function formModal(d) {
+    const suggested = d.summary_form?.form || "C";
+    let picked = state.summaryForm[d.decision_id] || suggested;
+    const choice = (f) => `<button type="button" class="option ${picked === f ? "selected" : ""}" data-form="${f}"><span><b>${esc(t("form" + f))}</b>${f === suggested ? `<span class="muted small">${esc(t("formSuggested"))}</span>` : ""}</span></button>`;
+    const root = modal({
+      title: t("formPick"), intro: d.summary_form?.reason || t("formPickIntro"), compact: true, saveLabel: t("generate"),
+      body: `<div class="form-choices">${["A", "B", "C"].map(choice).join("")}</div>`,
+      onSave: () => {
+        state.summaryForm[d.decision_id] = picked;
+        const btn = document.querySelector("#genBtn");
+        if (btn) { btn.disabled = true; btn.textContent = t("generating"); }
+        toast(t("sumWorking"), "ok", 8000);
+        api(`/api/decisions/${encodeURIComponent(d.decision_id)}/summary/generate`, { method: "POST", body: { force: true, form: picked } })
+          .then(async (r) => {
+            toast(t("sum_" + r.status), r.status === "created" ? "ok" : "error");
+            await refreshDecision(d.decision_id);
+          })
+          .catch((err) => {
+            toast(err.message, "error");
+            const again = document.querySelector("#genBtn");
+            if (again) { again.disabled = false; again.textContent = t("generate"); }
+          });
+      },
+    });
+    root.querySelectorAll("[data-form]").forEach((b) => b.addEventListener("click", () => {
+      picked = b.dataset.form;
+      root.querySelectorAll("[data-form]").forEach((x) => x.classList.toggle("selected", x.dataset.form === picked));
+    }));
   }
 
   function relevanceModal(d) {
@@ -738,8 +773,11 @@
           <p class="muted">${esc(t("userDesc"))}</p>
           <form class="row-gap" id="userForm"><input class="input grow" id="userIn" value="${esc(state.user)}" maxlength="80" aria-label="${esc(t("userName"))}"><button class="btn btn-primary" type="submit">${esc(t("save"))}</button></form></div>
         <div class="card card-pad"><p class="eyebrow">${esc(t("apertusTitle"))}</p><h2>${esc(t("apertusTitle"))}</h2>
-          <p class="row-gap" style="margin:10px 0"><span class="pill ${s.apertus.configured ? "pill-teal" : "pill-grey"}">${esc(s.apertus.configured ? t("connected") : t("notConnected"))}</span>
-            ${s.apertus.configured ? `<span class="small">${esc(t("model"))}: <span class="cfg-file">${esc(s.apertus.model)}</span></span>` : ""}</p>
+          <p class="row-gap" style="margin:10px 0"><span class="pill ${s.apertus.configured ? "pill-teal" : "pill-grey"}">${esc(s.apertus.configured ? t("connected") : t("notConnected"))}</span></p>
+          <div id="modelForm" style="display:flex;flex-direction:column;gap:8px;margin:12px 0">${(s.apertus.models || []).map((id) => `<label class="option ${id === s.apertus.model ? "selected" : ""}">
+            <input type="radio" name="model" value="${esc(id)}" ${id === s.apertus.model ? "checked" : ""}>
+            <span><b>${esc(id)}</b><span class="muted small">${esc(id === "apertus-v1-5-8b" ? t("model8desc") : id === "apertus-v1-5-70b" ? t("model70desc") : "")}</span></span>
+          </label>`).join("")}</div>
           <p class="muted small">${esc(t("apertusHelp"))}</p></div>
       </div></div>`;
     $("#userForm").addEventListener("submit", (e) => {
@@ -749,6 +787,17 @@
       state.user = v; store.set("user", v); applyStaticTexts();
       toast(t("userSaved", { name: v }));
     });
+    document.querySelectorAll("#modelForm input").forEach((input) => input.addEventListener("change", async () => {
+      try {
+        const r = await api("/api/settings/model", { method: "POST", body: { model: input.value } });
+        state.settings.apertus.model = r.model;
+        if (state.meta?.apertus) state.meta.apertus.model = r.model;
+        document.querySelectorAll("#modelForm .option").forEach((el) => {
+          el.classList.toggle("selected", el.querySelector("input").value === r.model);
+        });
+        toast(t("modelSaved", { name: r.model }));
+      } catch (err) { toast(err.message, "error"); }
+    }));
   }
 
   // =====================================================================

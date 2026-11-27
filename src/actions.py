@@ -145,6 +145,9 @@ def decision_detail(decision_id: str) -> dict | None:
         "WHERE c.decision_id = %s ORDER BY c.cited_ref", (decision_id,))
     d["triage"] = triage_service.get(decision_id)
     d["summaries"] = summary_service.for_decision(decision_id)
+    from summary_form.classify import classify_decision
+    judged = classify_decision(d)
+    d["summary_form"] = {"form": judged["form"], "confidence": judged["confidence"], "reason": judged["reason"]}
     return d
 
 
@@ -163,11 +166,15 @@ def edit_summary(decision_id: str, de: str, fr: str, user: str) -> dict:
     return summary_service.save_manual(decision_id, de, fr, user)
 
 
-def generate_summary(decision_id: str) -> dict:
-    status = db.query_one("SELECT relevance_decision FROM triage WHERE decision_id = %s", (decision_id,))
-    if not status or status["relevance_decision"] != "relevant":
-        return {"status": "not_relevant"}
-    return summary_service.generate_for(decision_id)
+def generate_summary(decision_id: str, force: bool = False, form: str | None = None) -> dict:
+    """Manual trigger from the Viewer. Runs on the open decision even when it is not marked relevant.
+    With force, an existing AI summary is overwritten. A locked summary is left untouched.
+    form A, B or C overrides the suggested contribution form."""
+    return summary_service.generate_for(decision_id, force=force, form=form)
+
+
+def delete_generated_summary(decision_id: str) -> dict:
+    return {"status": "deleted", "count": summary_service.delete_generated(decision_id)}
 
 
 def _pipeline_sync(progress, n: int = 5) -> dict:

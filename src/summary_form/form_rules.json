@@ -1,0 +1,45 @@
+{
+  "forms": {
+    "A": {
+      "id": "kernaussage",
+      "paragraphs": "1",
+      "max_chars": 280,
+      "min_chars": 40
+    },
+    "B": {
+      "id": "regel_mit_fallbezug",
+      "paragraphs": "2"
+    },
+    "C": {
+      "id": "fallnotiz",
+      "paragraphs": "3-5"
+    }
+  },
+  "default": "C",
+  "hard": [
+    {"if": ["suva_ist_partei"], "form": "C", "reason": "Suva ist Partei"},
+    {"if": ["suva_erwaehnt", "ta1"], "form": "C", "reason": "Suva und TA1"},
+    {"if": ["suva_erwaehnt", "dichte_fallsignale"], "form": "C", "reason": "Suva und hohe Falldichte"},
+    {"if": ["schadenminderung"], "unless": ["suva_erwaehnt", "dichte_fallsignale"], "form": "B", "reason": "Schadenminderung ohne Suva und ohne Falldichte"},
+    {"if": ["verfahrensfalle_leitsatz"], "unless": ["dichte_fallsignale", "ta1"], "form": "A", "reason": "Verfahrensfalle ohne Falldichte und ohne TA1"},
+    {"if": ["definitions_oder_geltungsregel"], "unless": ["suva_erwaehnt", "ta1", "dichte_fallsignale"], "form": "A", "reason": "Definitions- oder Geltungsregel"}
+  ],
+  "score": [
+    {"if": "dichte_fallsignale", "C": 3},
+    {"if": "suva_erwaehnt", "C": 2},
+    {"if": "suva_ist_partei", "C": 3},
+    {"if": "ta1", "C": 2},
+    {"if": "lse", "C": 2},
+    {"if": "rueckweisung", "C": 2},
+    {"if": "hilflosigkeit", "C": 1},
+    {"if": "integritaet", "C": 1, "B": 1},
+    {"if": "invaliditaet", "C": 1},
+    {"if": "taggeld", "C": 1},
+    {"if": "unfallaehnlich", "C": 1},
+    {"if": "kausal_medizin", "B": 2},
+    {"if": "schadenminderung", "B": 2},
+    {"if": "definitions_oder_geltungsregel", "A": 3},
+    {"if": "verfahrensfalle_leitsatz", "A": 2}
+  ],
+  "tie": "definitions_ohne_ta1_oder_dichte_ist_A_sonst_C"
+}

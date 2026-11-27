@@ -201,6 +201,23 @@ class VerifierAndManifestTests(unittest.TestCase):
         )
         self.assertTrue(any(f.error_code == "UNGROUNDED_NUMBER" for f in bad))
 
+    def test_french_prose_is_rejected_as_german(self) -> None:
+        manifest = SelectionManifest(source_language="fr")
+        french = (
+            "Le Tribunal fédéral confirme la condamnation et rejette le recours. "
+            "Il retient que les faits sont établis et que l'intérêt public l'emporte sur l'intérêt privé."
+        )
+        german = (
+            "Das Bundesgericht weist die Beschwerde ab. Die Vorinstanz hat den Sachverhalt "
+            "verbindlich festgestellt, und das Bundesgericht prüft ihn nur auf Willkür."
+        )
+        wrong = deterministic_findings(original="x", manifest=manifest, text=french, language="de")
+        self.assertTrue(any(f.error_code == "WRONG_LANGUAGE" and f.severity == "major" for f in wrong))
+        ok = deterministic_findings(original="x", manifest=manifest, text=german, language="de")
+        self.assertFalse(any(f.error_code == "WRONG_LANGUAGE" for f in ok))
+        french_ok = deterministic_findings(original="x", manifest=manifest, text=french, language="fr")
+        self.assertFalse(any(f.error_code == "WRONG_LANGUAGE" for f in french_ok))
+
     def test_missing_qualifier_and_wrong_role(self) -> None:
         from src.schemas import SelectedUnit, SourceRef
 

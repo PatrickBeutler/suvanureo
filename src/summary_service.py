@@ -49,30 +49,46 @@ def _examples(config: dict) -> list[dict]:
 
 
 def generate_for(decision_id: str, force: bool = False, config: dict | None = None,
-                 examples: list[dict] | None = None) -> dict:
+                 examples: list[dict] | None = None, form: str | None = None) -> dict:
     """Create a summary with the summary function. Returns {'status': ...}.
     status: created | exists | locked | engine_unavailable"""
     if not summary_engine.connected():
         return {"status": "engine_unavailable"}    # SUMMARY_ENGINE not set yet
     existing = for_decision(decision_id)
-    if any(s["summary_block"] for s in existing):
+    unlocked = [s for s in existing if not s.get("summary_block")]
+    locked = [s for s in existing if s.get("summary_block")]
+    if locked and not unlocked:
         return {"status": "locked"}
-    if existing and not force:
-        return {"status": "exists"}
+    if not force and (locked or unlocked):
+        return {"status": "locked" if locked else "exists"}
     d = db.query_one(f"SELECT {DECISION_FIELDS} FROM decisions WHERE decision_id = %s", (decision_id,))
     if not d:
         raise ValueError(f"Unknown decision {decision_id}")
-    config = config or load_config()
+    config = dict(config or load_config())
+    if form:
+        config["form"] = str(form).strip().upper()
     result = summary_engine.summarise(d, config, examples if examples is not None else _examples(config))
     if not result:
         return {"status": "engine_unavailable"}
+    author = result.get("author") or summary_engine.engine_name()
     with db.transaction() as conn:
-        conn.execute("DELETE FROM summaries WHERE decision_id = %s AND summary_block IS NOT TRUE", (decision_id,))
-        conn.execute(
-            "INSERT INTO summaries (decision_id, short_description_de, short_description_fr, author, "
-            "summary_block, created_at, updated_at) VALUES (%s, %s, %s, %s, false, now(), now())",
-            (decision_id, result["de"], result["fr"], result.get("author") or summary_engine.engine_name()),
-        )
+        if unlocked:
+            keep = unlocked[0]["id"]
+            conn.execute(
+                "UPDATE summaries SET short_description_de = %s, short_description_fr = %s, author = %s, "
+                "summary_block = false, updated_at = now() WHERE id = %s",
+                (result["de"], result["fr"], author, keep),
+            )
+            conn.execute(
+                "DELETE FROM summaries WHERE decision_id = %s AND summary_block IS NOT TRUE AND id <> %s",
+                (decision_id, keep),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO summaries (decision_id, short_description_de, short_description_fr, author, "
+                "summary_block, created_at, updated_at) VALUES (%s, %s, %s, %s, false, now(), now())",
+                (decision_id, result["de"], result["fr"], author),
+            )
     return {"status": "created"}
 
 
@@ -130,3 +146,11 @@ def save_manual(decision_id: str, de: str, fr: str, user: str) -> dict:
 def delete_for(decision_id: str) -> int:
     """Decision manually set to not relevant: remove all its summaries."""
     return db.execute("DELETE FROM summaries WHERE decision_id = %s", (decision_id,))
+
+
+def delete_generated(decision_id: str) -> int:
+    """Remove the AI summary. A locked row (manual edit or reference) stays."""
+    return db.execute(
+        "DELETE FROM summaries WHERE decision_id = %s AND summary_block IS NOT TRUE",
+        (decision_id,),
+    )
