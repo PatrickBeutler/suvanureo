@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Selektion und Schreibregeln · Suva</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="top">
+      <div>
+        <h1>Selektion und Schreibregeln</h1>
+        <p class="case-line" id="caseLine">Original · Selektion · DE/FR</p>
+      </div>
+      <div class="health" id="health">…</div>
+    </header>
+
+    <div class="board">
+      <!-- LEFT: Input + Analyse -->
+      <section class="col col-left">
+        <div class="card input-card">
+          <div class="card-label">Input</div>
+          <div class="row tight">
+            <span class="grow muted-label">Originalurteil (Text)</span>
+            <label class="file-btn btn secondary" for="fileInput">.txt laden</label>
+            <input id="fileInput" type="file" accept=".txt,text/plain" hidden />
+          </div>
+          <textarea id="sourceInput" placeholder="Originalurteil hier einfügen…"></textarea>
+          <div class="file-meta" id="fileMeta">Noch kein Text.</div>
+          <div class="actions stack">
+            <button type="button" class="btn primary" id="btnAnalyze">Urteil einordnen</button>
+          </div>
+          <span class="status" id="status"></span>
+        </div>
+
+        <div class="card suggest-card">
+          <div class="suggest-kicker">Vorschlag von Apertus</div>
+          <div class="suggest-form" id="suggestForm">—</div>
+          <div class="suggest-anchor-label">Themenanker</div>
+          <div class="suggest-anchor" id="suggestAnchor">Noch kein Anker.</div>
+          <div class="suggest-reason" id="suggestReason">Noch keine Einordnung.</div>
+
+          <div class="suggest-anchor-label">Gewählt für den Beitrag</div>
+          <ul class="select-list" id="selectChosen"><li class="muted-item">Noch keine Selektion.</li></ul>
+          <div class="suggest-anchor-label">Weggelassen</div>
+          <ul class="select-list omit" id="selectOmitted"><li class="muted-item">—</li></ul>
+          <div class="suggest-meta" id="selectMeta"></div>
+          <p class="suggest-hint">Länge und Stil folgen aus der Selektion — keine Form-Tabs.</p>
+        </div>
+      </section>
+
+      <!-- MIDDLE: Einstellungen -->
+      <section class="col col-mid">
+        <div class="card rules-card">
+          <div class="card-label">Einstellungen</div>
+          <div class="rules-head">
+            <h2>Schreibregeln für diesen Beitrag</h2>
+            <span class="badge">Gilt für dieses Urteil</span>
+          </div>
+          <div id="groups"></div>
+          <label class="hint-label" for="hinweis">Hinweis für dieses Urteil</label>
+          <textarea id="hinweis" rows="2" placeholder="Optionaler Hinweis…"></textarea>
+          <div class="actions stack">
+            <button type="button" class="btn primary" id="btnGenerate">Text erzeugen</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT: Zusammenfassung -->
+      <section class="col col-right">
+        <div class="card preview-card">
+          <div class="rules-head">
+            <h2>Zusammenfassung</h2>
+            <span class="badge" id="parityBadge">DE/FR</span>
+          </div>
+          <div class="preview-block">
+            <h3>Deutsch <span class="count" id="countDe"></span></h3>
+            <div class="preview-text" id="previewDe">Noch kein Text erzeugt.</div>
+          </div>
+          <div class="preview-block">
+            <h3>Français <span class="count" id="countFr"></span></h3>
+            <div class="preview-text" id="previewFr">Pas encore de texte.</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
