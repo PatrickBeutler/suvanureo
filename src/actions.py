@@ -21,11 +21,11 @@ STATUS_FILTERS = {
     "review": "t.decision_id IS NOT NULL AND coalesce(t.relevance_decision, '') NOT IN ('relevant', 'not_relevant')",
     "pending": "t.decision_id IS NULL",
     "open": "(t.decision_id IS NULL OR coalesce(t.relevance_decision, '') NOT IN ('relevant', 'not_relevant'))",
-    "manual": "t.decision_block = true AND m.decision_id IS NOT NULL",
+    "manual": "m.decision_id IS NOT NULL",
 }
 SORTS = {
     "date": "d.decision_date", "published": "d.publication_date", "docket": "d.docket_number",
-    "score": "t.relevance_score", "chamber": "d.chamber", "status": STATUS_SQL,
+    "score": "coalesce(t.relevance_score, t.ranking_score)", "chamber": "d.chamber", "status": STATUS_SQL,
 }
 
 
@@ -59,7 +59,7 @@ def _where(f: dict) -> tuple[str, dict]:
 def _manual_join() -> str:
     """Join the web-app table triage_manual if it exists, else an empty stand-in."""
     if db.has_table(triage_service.MANUAL_TABLE):
-        return f"LEFT JOIN {triage_service.MANUAL_TABLE} m ON m.decision_id = d.decision_id AND t.decision_block "
+        return f"LEFT JOIN {triage_service.MANUAL_TABLE} m ON m.decision_id = d.decision_id "
     return "LEFT JOIN (SELECT NULL::text AS decision_id, NULL::text AS decided_by) m ON false "
 
 
@@ -106,8 +106,11 @@ def list_decisions(f: dict) -> dict:
     p["offset"] = max(0, int(f.get("offset") or 0))
     rows = db.query(
         f"SELECT d.decision_id, d.docket_number, d.decision_date, d.publication_date, d.chamber, "
-        f"d.title, d.language, d.creation_date, t.relevance_score, t.relevance_decision, t.decision_block, "
-        f"m.decided_by, {STATUS_SQL} AS status, s.short_description_de, s.short_description_fr, "
+        f"d.title, d.language, d.creation_date, "
+        f"coalesce(t.relevance_score, t.ranking_score) AS relevance_score, t.relevance_decision, "
+        f"coalesce(t.decision_block, false) AS decision_block, "
+        f"coalesce(m.decided_by, s.author) AS decided_by, {STATUS_SQL} AS status, "
+        f"s.short_description_de, s.short_description_fr, "
         f"s.summary_block {_from()} WHERE {where} "
         f"ORDER BY {sort} {direction} NULLS LAST, d.docket_number LIMIT %(limit)s OFFSET %(offset)s", p)
     total = db.query_one(f"SELECT count(*) AS n {_from()} WHERE {where}", p)["n"]

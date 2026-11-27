@@ -142,4 +142,22 @@ def get(decision_id: str) -> dict | None:
         manual = db.query_one(f"SELECT decided_by, comment FROM {MANUAL_TABLE} WHERE decision_id = %s", (decision_id,))
     row["decided_by"] = manual["decided_by"] if manual else None
     row["manual_comment"] = manual["comment"] if manual else None
+    row["manual"] = manual is not None
+    if not row["decided_by"]:
+        author = db.query_one(
+            "SELECT author FROM summaries WHERE decision_id = %s AND coalesce(author, '') <> '' "
+            "ORDER BY summary_block DESC NULLS LAST, updated_at DESC LIMIT 1",
+            (decision_id,),
+        )
+        if author:
+            row["decided_by"] = author["author"]
+    # The colleagues' table renamed the engine columns. Keep the names the UI already reads.
+    if row.get("relevance_score") is None:
+        row["relevance_score"] = row.get("ranking_score")
+    row["decision_block"] = bool(row.get("decision_block") or False)
+    row["explanation"] = row.get("explanation") or row.get("classify_reason")
+    row["reason"] = row.get("reason") or row.get("classify_reason")
+    row["rules_version"] = row.get("rules_version") or row.get("classify_rules_version")
+    if not row.get("hits") and row.get("classify_rules"):
+        row["hits"] = row["classify_rules"]
     return row

@@ -10,7 +10,7 @@
 
   const state = {
     lang: store.get("lang", "de"),
-    user: store.get("user", "Patrick Beutler"),
+    user: store.get("user", "Max Mustermann"),
     view: "dashboard",
     tabs: store.get("tabs", []),          // [{id, docket}]
     active: store.get("active", null),
@@ -23,6 +23,7 @@
     job: null, pollTimer: null,
     settings: null,
   };
+  if (state.user === "Patrick Beutler") { state.user = "Max Mustermann"; store.set("user", state.user); }
 
   // ---------- helpers ----------
   const $ = (s, el = document) => el.querySelector(s);
@@ -104,6 +105,7 @@
     const h = location.hash.replace(/^#\/?/, "");
     if (h.startsWith("d/")) { openTab(decodeURIComponent(h.slice(2)), null, false); state.view = "decision"; }
     else if (h === "decision") state.view = "decision";
+    else if (h === "browser") state.view = "browser";
     else if (h === "settings") state.view = "settings";
     else state.view = "dashboard";
     render();
@@ -111,6 +113,7 @@
   function render() {
     applyStaticTexts();
     if (state.view === "dashboard") renderDashboard();
+    else if (state.view === "browser") renderBrowser();
     else if (state.view === "decision") renderDecisionView();
     else renderSettings();
   }
@@ -120,7 +123,7 @@
   // =====================================================================
   function defaultFilters() {
     const last = state.meta?.last_date || isoDate(new Date());
-    return { from: addDays(last, -29), to: last, status: "", q: "", dlang: "", fulltext: false, sort: "date", dir: "desc", preset: 30 };
+    return { from: state.meta?.first_date || "2000-01-01", to: last, status: "", q: "", dlang: "", fulltext: false, sort: "date", dir: "desc", preset: 0 };
   }
   function qs(extra = {}) {
     const f = { ...state.filters, ...extra };
@@ -130,24 +133,24 @@
     return p.toString();
   }
 
-  async function loadDashboard(append = false) {
+  async function loadStats() {
+    state.stats = await api("/api/stats?" + qs());
+  }
+
+  async function loadDecisions(append = false) {
     const offset = append ? state.rows.length : 0;
-    const [list, stats] = await Promise.all([
-      api("/api/decisions?" + qs({ limit: 50, offset })),
-      append ? Promise.resolve(state.stats) : api("/api/stats?" + qs()),
-    ]);
+    const list = await api("/api/decisions?" + qs({ limit: 50, offset }));
     state.rows = append ? state.rows.concat(list.rows) : list.rows;
     state.total = list.total;
-    state.stats = stats;
   }
 
   async function renderDashboard() {
     const app = $("#app");
     if (!state.filters) state.filters = defaultFilters();
     if (!state.stats) app.innerHTML = `<div class="page"><div class="card card-pad muted">…</div></div>`;
-    try { await loadDashboard(); } catch (e) { app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`; return; }
+    try { await loadStats(); } catch (e) { app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`; return; }
     if (state.view !== "dashboard") return;
-    const s = state.stats, f = state.filters, m = state.meta || {};
+    const s = state.stats, m = state.meta || {};
     const hour = new Date().getHours();
     const greet = hour < 11 ? t("goodMorning") : hour < 17 ? t("goodDay") : t("goodEvening");
     const open = (s.review || 0) + (s.pending || 0);
@@ -173,16 +176,7 @@
         </div>
       </section>
 
-      <section class="card filters">
-        <div class="field"><label for="fFrom">${esc(t("from"))}</label><input class="input" type="date" id="fFrom" value="${esc(f.from)}"></div>
-        <div class="field"><label for="fTo">${esc(t("to"))}</label><input class="input" type="date" id="fTo" value="${esc(f.to)}"></div>
-        <div class="field"><label title="${esc(t("presetHint"))}">${esc(t("period"))}</label>
-          <div class="presets">${[7, 30, 90, 0].map((n) => `<button class="chip ${f.preset === n ? "active" : ""}" data-preset="${n}">${esc(n ? t("last" + n) : t("allTime"))}</button>`).join("")}</div></div>
-        <div class="field grow"><label for="fQ">${esc(t("search"))}</label><input class="input" id="fQ" placeholder="${esc(t("searchPh"))}" value="${esc(f.q)}"></div>
-        <label class="check"><input type="checkbox" id="fFull" ${f.fulltext ? "checked" : ""}> ${esc(t("fulltext"))}</label>
-        <div class="field"><label for="fLang">${esc(t("decisionLang"))}</label>
-          <select class="input" id="fLang">${["", "de", "fr", "it"].map((l) => `<option value="${l}" ${f.dlang === l ? "selected" : ""}>${esc(l ? langLabel(l) : t("all"))}</option>`).join("")}</select></div>
-      </section>
+      <section class="card filters">${filtersHtml()}</section>
 
       <section class="kpis">
         ${kpi("relevant", "k-rel", s.relevant, t("kpiRelevant"), t("kpiRelevantSub", { s: s.summarised || 0 }))}
@@ -203,16 +197,59 @@
           <div class="stat-line"><span>${esc(t("backlogSummaries"))}</span><span class="row-gap"><b>${m.summaries_pending ?? "–"}</b>${!m.engines?.summary ? `<span class="pill pill-grey">${esc(t("notConnected2"))}</span>` : m.summaries_pending ? `<button class="btn btn-sm" data-job="summaries">${esc(t("runSummaries"))}</button>` : ""}</span></div>
         </div>
       </section>
+    </div>`;
+    bindDashboard();
+  }
 
+  async function renderBrowser(append = false) {
+    const app = $("#app");
+    if (!state.filters) state.filters = defaultFilters();
+    const keptScroll = append ? $(".table-scroll")?.scrollTop || 0 : 0;
+    if (!append && state.total === undefined) app.innerHTML = `<div class="page"><div class="card card-pad muted">…</div></div>`;
+    try { await loadDecisions(append); } catch (e) { app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`; return; }
+    if (state.view !== "browser") return;
+    const f = state.filters;
+    app.innerHTML = `
+    <div class="page page-browser">
       <section class="card">
+        <div class="filters">${filtersHtml()}</div>
         <div class="table-head"><div><p class="eyebrow">${esc(t("decisions"))}</p><h2>${esc(t("results", { n: state.total }))}</h2></div>
           <div class="presets">${["", "relevant", "review", "pending", "not_relevant"].map((st) => `<button class="chip ${f.status === st ? "active" : ""}" data-status="${st}">${esc(st ? t("st_" + st) : t("all"))}</button>`).join("")}</div></div>
-        ${state.rows.length ? tableHtml() : `<div class="empty">${esc(t("noResults"))}</div>`}
+        <div class="table-scroll">${state.rows.length ? tableHtml() : `<div class="empty">${esc(t("noResults"))}</div>`}</div>
         <div class="table-foot"><span>${state.rows.length} / ${state.total}</span>
           ${state.rows.length < state.total ? `<button class="btn btn-sm" id="moreBtn">${esc(t("loadMore"))}</button>` : ""}</div>
       </section>
     </div>`;
-    bindDashboard();
+    bindBrowser();
+    if (keptScroll) { const sc = $(".table-scroll"); if (sc) sc.scrollTop = keptScroll; }
+  }
+
+  function filtersHtml() {
+    const f = state.filters;
+    return `<div class="field"><label for="fFrom">${esc(t("from"))}</label><input class="input" type="date" id="fFrom" value="${esc(f.from)}"></div>
+      <div class="field"><label for="fTo">${esc(t("to"))}</label><input class="input" type="date" id="fTo" value="${esc(f.to)}"></div>
+      <div class="field"><label title="${esc(t("presetHint"))}">${esc(t("period"))}</label>
+        <div class="presets">${[7, 30, 90, 0].map((n) => `<button class="chip ${f.preset === n ? "active" : ""}" data-preset="${n}">${esc(n ? t("last" + n) : t("allTime"))}</button>`).join("")}</div></div>
+      <div class="field grow"><label for="fQ">${esc(t("search"))}</label><input class="input" id="fQ" placeholder="${esc(t("searchPh"))}" value="${esc(f.q)}"></div>
+      <label class="check"><input type="checkbox" id="fFull" ${f.fulltext ? "checked" : ""}> ${esc(t("fulltext"))}</label>
+      <div class="field"><label for="fLang">${esc(t("decisionLang"))}</label>
+        <select class="input" id="fLang">${["", "de", "fr", "it"].map((l) => `<option value="${l}" ${f.dlang === l ? "selected" : ""}>${esc(l ? langLabel(l) : t("all"))}</option>`).join("")}</select></div>`;
+  }
+
+  function bindFilters(render) {
+    const app = $("#app");
+    let timer;
+    const refresh = () => { clearTimeout(timer); timer = setTimeout(render, 250); };
+    $("#fFrom").addEventListener("change", (e) => { state.filters.from = e.target.value; state.filters.preset = null; refresh(); });
+    $("#fTo").addEventListener("change", (e) => { state.filters.to = e.target.value; state.filters.preset = null; refresh(); });
+    $("#fQ").addEventListener("input", (e) => { state.filters.q = e.target.value; clearTimeout(timer); timer = setTimeout(() => keepFocus("#fQ", render), 400); });
+    $("#fFull").addEventListener("change", (e) => { state.filters.fulltext = e.target.checked; refresh(); });
+    $("#fLang").addEventListener("change", (e) => { state.filters.dlang = e.target.value; refresh(); });
+    app.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
+      const n = Number(b.dataset.preset), last = state.meta?.last_date || isoDate(new Date());
+      Object.assign(state.filters, n ? { from: addDays(last, -(n - 1)), to: last, preset: n } : { from: state.meta?.first_date || "2000-01-01", to: last, preset: 0 });
+      render();
+    }));
   }
 
   function kpi(status, cls, n, label, sub) {
@@ -229,50 +266,48 @@
     };
     const sumKey = state.lang === "fr" ? "short_description_fr" : "short_description_de";
     return `<table class="list"><thead><tr>
-      ${th("status", t("colStatus"))}${th("score", t("colScore"))}${th("docket", t("colDocket"))}${th("date", t("colDate"))}
-      ${th("chamber", t("colChamber"))}${th(null, t("colTitle"))}${th(null, t("colLang"))}${th(null, t("colWho"))}
+      ${th("docket", t("colDocket"))}${th("date", t("colDate"))}${th("score", t("colScore"))}${th("status", t("colStatus"))}
+      ${th(null, t("colTitle"))}${th(null, t("colLang"))}${th(null, t("colWho"))}${th("chamber", t("colChamber"))}
     </tr></thead><tbody>
     ${state.rows.map((r) => `<tr class="row" data-open="${esc(r.decision_id)}" data-docket="${esc(r.docket_number)}">
-      <td>${statusBadge(r.status)}</td>
-      <td>${scoreHtml(r.relevance_score)}</td>
       <td class="docket">${esc(r.docket_number)}</td>
       <td class="nowrap">${fmtDate(r.decision_date)}</td>
-      <td class="small">${esc(r.chamber || "–")}</td>
+      <td>${scoreHtml(r.relevance_score)}</td>
+      <td>${statusBadge(r.status)}</td>
       <td class="title-cell"><div class="t">${esc((r.title || "").replace(/,\s*$/, ""))}</div>${r[sumKey] ? `<div class="s">${esc(r[sumKey])}</div>` : ""}</td>
       <td><span class="tag">${esc(r.language || "–")}</span></td>
       <td>${r.status === "pending" ? `<span class="who">–</span>` : whoHtml(r)}</td>
+      <td class="small">${esc(r.chamber || "–")}</td>
     </tr>`).join("")}
     </tbody></table>`;
   }
 
   function bindDashboard() {
     const app = $("#app");
-    let timer;
-    const refresh = () => { clearTimeout(timer); timer = setTimeout(renderDashboard, 250); };
-    $("#fFrom").addEventListener("change", (e) => { state.filters.from = e.target.value; state.filters.preset = null; refresh(); });
-    $("#fTo").addEventListener("change", (e) => { state.filters.to = e.target.value; state.filters.preset = null; refresh(); });
-    $("#fQ").addEventListener("input", (e) => { state.filters.q = e.target.value; clearTimeout(timer); timer = setTimeout(async () => { await keepFocus("#fQ", renderDashboard); }, 400); });
-    $("#fFull").addEventListener("change", (e) => { state.filters.fulltext = e.target.checked; refresh(); });
-    $("#fLang").addEventListener("change", (e) => { state.filters.dlang = e.target.value; refresh(); });
-    app.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
-      const n = Number(b.dataset.preset), last = state.meta?.last_date || isoDate(new Date());
-      Object.assign(state.filters, n ? { from: addDays(last, -(n - 1)), to: last, preset: n } : { from: state.meta?.first_date || "2000-01-01", to: last, preset: 0 });
+    bindFilters(renderDashboard);
+    app.querySelectorAll(".kpi[data-status]").forEach((b) => b.addEventListener("click", () => {
+      const st = b.dataset.status;
+      state.filters.status = state.filters.status === st ? "" : st;
       renderDashboard();
     }));
+    app.querySelectorAll("[data-job]").forEach((b) => b.addEventListener("click", () => startJob(b.dataset.job)));
+  }
+
+  function bindBrowser() {
+    const app = $("#app");
+    bindFilters(renderBrowser);
     app.querySelectorAll("[data-status]").forEach((b) => b.addEventListener("click", () => {
-      const st = b.dataset.status;
-      state.filters.status = state.filters.status === st && b.classList.contains("kpi") ? "" : st;
-      renderDashboard();
+      state.filters.status = b.dataset.status;
+      renderBrowser();
     }));
     app.querySelectorAll("[data-sort]").forEach((th) => th.addEventListener("click", () => {
       const k = th.dataset.sort;
       if (state.filters.sort === k) state.filters.dir = state.filters.dir === "asc" ? "desc" : "asc";
       else Object.assign(state.filters, { sort: k, dir: k === "docket" ? "asc" : "desc" });
-      renderDashboard();
+      renderBrowser();
     }));
     app.querySelectorAll("tr[data-open]").forEach((tr) => tr.addEventListener("click", () => openTab(tr.dataset.open, tr.dataset.docket, true)));
-    app.querySelectorAll("[data-job]").forEach((b) => b.addEventListener("click", () => startJob(b.dataset.job)));
-    $("#moreBtn")?.addEventListener("click", async () => { await loadDashboard(true); renderDashboard(); });
+    $("#moreBtn")?.addEventListener("click", () => renderBrowser(true));
   }
 
   async function keepFocus(sel, fn) {
@@ -312,7 +347,7 @@
   async function renderDecisionView() {
     const app = $("#app");
     if (!state.tabs.length) {
-      app.innerHTML = `<div class="page"><div class="card empty">${esc(t("noTabs"))}<br><br><button class="btn btn-primary" data-nav="dashboard">${esc(t("toDashboard"))}</button></div></div>`;
+      app.innerHTML = `<div class="page"><div class="card empty">${esc(t("noTabs"))}<br><br><button class="btn btn-primary" data-nav="browser">${esc(t("toBrowser"))}</button></div></div>`;
       return;
     }
     if (!state.tabs.find((x) => x.id === state.active)) state.active = state.tabs[0].id;
@@ -369,22 +404,62 @@
   }
   function paras(text) { return String(text || "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean).map((p) => `<p>${esc(p)}</p>`).join(""); }
 
+  const RUBRUM_HEAD = /^(Besetzung|Verfahrensbeteiligte|Parteien|Gegenstand|Composition|Participants à la procédure|Parties|Objet|Composizione|Partecipanti al procedimento|Parti|Oggetto)$/i;
+  const RUBRUM_VERSUS = /^(gegen|contre|contro|et|und|e)$/i;
+  const RUBRUM_APPEAL = /^(Beschwerde|recours|ricorso)\b/i;
+  function rubrumHtml(text) {
+    const lines = String(text || "")
+      .replace(/^(Bundesgericht|Tribunal fédéral|Tribunale federale|Tribunal federal)\s*/gm, "")
+      .split(/\n+/).map((l) => l.trim()).filter(Boolean);
+    const blocks = [];
+    let current = null;
+    let headed = false;
+    const flush = () => { if (current) { blocks.push(current); current = null; } };
+    for (const line of lines) {
+      if (RUBRUM_VERSUS.test(line)) { flush(); blocks.push({ kind: "versus", lines: [line] }); continue; }
+      if (RUBRUM_HEAD.test(line)) { flush(); headed = true; current = { kind: "section", lines: [line] }; continue; }
+      if (!headed) { blocks.push({ kind: "lead", lines: [line] }); continue; }
+      if (!current) current = { kind: "body", lines: [] };
+      current.lines.push(line);
+    }
+    flush();
+    return blocks.map((b) => {
+      if (b.kind === "versus") return `<p class="rubrum-versus">${esc(b.lines[0])}</p>`;
+      if (b.kind === "lead") return `<p class="rubrum-lead">${esc(b.lines[0])}</p>`;
+      if (b.kind === "body") return `<div class="rubrum-block">${b.lines.map((l) => `<p class="${RUBRUM_APPEAL.test(l) ? "rubrum-appeal" : ""}">${esc(l)}</p>`).join("")}</div>`;
+      const [label, ...rest] = b.lines;
+      return `<div class="rubrum-block"><p class="rubrum-label">${esc(label || "")}</p>${rest.map((l) => `<p class="${RUBRUM_APPEAL.test(l) ? "rubrum-appeal" : ""}">${esc(l)}</p>`).join("")}</div>`;
+    }).join("");
+  }
+
+  function docSection(title, inner) {
+    if (!inner) return "";
+    return `<details class="doc-details" open><summary>${esc(title)}</summary><div class="doc-section">${inner}</div></details>`;
+  }
+
   function viewerHtml(d) {
     const h = HEAD[d.language] || HEAD.de;
     const cons = d.considerations || [];
     const structured = d.rubrum || d.sachverhalt || cons.length || d.dispositiv;
+    const considerations = cons.length
+      ? cons.map((c) => `<div class="erw" style="margin-left:${(c.depth - 1) * 16}px"><span class="en">${esc(c.e_number)}.</span>${esc(c.text) || ""}</div>`).join("")
+      : d.erwaegungen ? paras(d.erwaegungen) : "";
+    const orders = d.dispositiv
+      ? ((d.dispositiv_orders || []).length
+        ? d.dispositiv_orders.map((o, i) => `<div class="order"><b>${i + 1}.</b><span>${esc(o)}</span></div>`).join("") + `<div class="muted" style="margin-top:14px">${paras(closing(d.dispositiv))}</div>`
+        : paras(d.dispositiv))
+      : "";
     let body;
     if (structured) {
       body = `
         <div class="court-head">Bundesgericht · Tribunal fédéral · Tribunale federale · Tribunal federal</div>
-        <div class="rubrum">${paras(d.rubrum?.replace(/^(Bundesgericht|Tribunal fédéral|Tribunale federale|Tribunal federal)\s*/gm, ""))}</div>
+        <details class="doc-details"><summary>${esc(t("details"))}</summary>
+          <div class="rubrum">${rubrumHtml(d.rubrum)}</div>
+        </details>
         ${d.regeste ? `<h4>Regeste</h4>${paras(d.regeste)}` : ""}
-        ${d.sachverhalt ? `<h4>${esc(h[0])}</h4>${paras(d.sachverhalt)}` : ""}
-        ${cons.length ? `<h4>${esc(h[1])}</h4>` + cons.map((c) => `<div class="erw" style="margin-left:${(c.depth - 1) * 16}px"><span class="en">${esc(c.e_number)}.</span>${esc(c.text) || ""}</div>`).join("")
-          : d.erwaegungen ? `<h4>${esc(h[1])}</h4>${paras(d.erwaegungen)}` : ""}
-        ${d.dispositiv ? `<h4>${esc(h[2])}</h4>` + ((d.dispositiv_orders || []).length
-          ? d.dispositiv_orders.map((o, i) => `<div class="order"><b>${i + 1}.</b><span>${esc(o)}</span></div>`).join("") + `<div class="muted" style="margin-top:14px">${paras(closing(d.dispositiv))}</div>`
-          : paras(d.dispositiv)) : ""}`;
+        ${docSection(h[0], d.sachverhalt ? paras(d.sachverhalt) : "")}
+        ${docSection(h[1], considerations)}
+        ${docSection(h[2], orders)}`;
     } else {
       body = `<p class="muted">${esc(t("noStructure"))}</p><div style="white-space:pre-wrap">${esc(d.full_text || "")}</div>`;
     }
@@ -412,22 +487,40 @@
         </div>
       </div>
       <div class="doc">${body}
-        ${cites ? `<h4>${esc(t("citedDecisions"))}</h4><div class="cites">${cites}</div>` : ""}
+        ${docSection(t("citedDecisions"), cites ? `<div class="cites">${cites}</div>` : "")}
       </div>`;
   }
 
   // ----- right: relevance -----
+  function hitHtml(h) {
+    if (h == null || h === "") return "";
+    if (typeof h !== "object") return `<span class="hit">${esc(h)}</span>`;
+    const matched = h.hit === true || h.status === "matched";
+    const missed = h.hit === false || h.status === "not_matched";
+    if (missed) return "";
+    const label = h.term || h.detail || h.evidence || h.id || "";
+    if (!label) return "";
+    const extra = h.count ? ` ×${h.count}` : "";
+    return `<span class="hit${matched ? " hit-on" : ""}" title="${esc(h.excerpt || h.evidence || "")}">${esc(label)}${esc(extra)}</span>`;
+  }
+
   function relevanceHtml(d) {
     const tr = d.triage;
     const status = tabStatus(d.decision_id);
     const head = `<div class="panel-head"><div><p class="eyebrow">${esc(t("relevance"))}</p></div>
       <button class="btn btn-teal btn-sm" id="relBtn">${esc(t("changeRelevance"))}</button></div>`;
     if (!tr) return `${head}<div class="panel-body"><div class="rel-top">${statusBadge("pending")}</div><div class="notice">${esc(t("noTriage"))}</div></div>`;
+    const rawHits = (tr.classify_rules && (Array.isArray(tr.classify_rules) ? tr.classify_rules.length : tr.classify_rules))
+      ? tr.classify_rules : tr.hits;
     let hits = [];
-    try { hits = Array.isArray(tr.hits) ? tr.hits : (typeof tr.hits === "string" ? JSON.parse(tr.hits) : []); } catch { hits = []; }
-    const manual = tr.decision_block && !!tr.decided_by;
+    try { hits = Array.isArray(rawHits) ? rawHits : (typeof rawHits === "string" ? JSON.parse(rawHits) : []); } catch { hits = []; }
+    const manual = !!tr.manual;
     const lockLbl = tr.decision_block ? `<span class="lock">🔒 ${esc(manual ? t("locked") : t("lockedRef"))}</span>` : "";
     const explanation = tr.explanation || tr.reason;
+    const hitBlock = hits.length ? `<div class="hits">${hits.slice(0, 12).map(hitHtml).join("")}</div>` : "";
+    const why = (explanation || hitBlock)
+      ? `<details class="fold"><summary>${esc(t("why"))}</summary>${explanation ? `<div class="explain">${esc(explanation)}</div>` : ""}${hitBlock}</details>`
+      : "";
     return `${head}<div class="panel-body">
       <div class="rel-top">
         <div class="rel-score">${tr.relevance_score !== null && tr.relevance_score !== undefined ? Math.round(tr.relevance_score) : "–"}<small> / 100</small></div>
@@ -439,8 +532,7 @@
         ${tr.rules_version && !manual ? `<dt>${esc(t("rules"))}</dt><dd>${esc(tr.rules_version)}</dd>` : ""}
         ${tr.manual_comment ? `<dt>${esc(t("comment"))}</dt><dd>${esc(tr.manual_comment)}</dd>` : ""}
       </dl>
-      ${explanation ? `<div class="explain"><b>${esc(t("why"))}:</b> ${esc(explanation)}</div>` : ""}
-      ${hits.length ? `<div class="hits">${hits.slice(0, 10).map((h) => `<span class="hit">${esc(h.term ?? h)}${h.count ? ` ×${h.count}` : ""}</span>`).join("")}</div>` : ""}
+      ${why}
     </div>`;
   }
 
