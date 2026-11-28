@@ -1,8 +1,0 @@
-Prüfe zwei Sprachfassungen gegen das Selection Manifest und die Originalzitate.
-Schreibe keine neue Zusammenfassung und keine Ersatzformulierung.
-Melde nur strukturierte Befunde. Eine andere Wortwahl bei gleicher juristischer Bedeutung ist kein Fehler.
-Unterschiedliche Absatzzahlen sind kein Fehler.
-
-Antworte nur mit JSON:
-{"findings": [{"target_language": "de|fr|both", "unit_id": "", "error_code": "MISSING_UNIT|MISSING_QUALIFIER|UNGROUNDED_NUMBER|UNGROUNDED_PROVISION|ROLE_MISMATCH|OPEN_QUESTION_AS_DECIDED|CROSS_LINGUAL_GAP", "severity": "major|minor", "detail": "kurz"}]}
-Wenn nichts zu beanstanden ist: {"findings": []}

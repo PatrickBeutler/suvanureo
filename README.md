@@ -37,7 +37,6 @@ Keep the files and directories as shown below — don't rename or move them.
 | `challenge_description.md` | Complete Challenge description incl. deliverables 
 | `LICENSE` | Apache-2.0 |
 | `src/` | Your code |
-| `translate/` | Suva DE/FR summary pipeline (Selektion → Beitrag → DE/FR UI) |
 
 ## Environment
 

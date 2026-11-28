@@ -124,52 +124,95 @@
   // =====================================================================
   function defaultFilters() {
     const last = state.meta?.last_date || isoDate(new Date());
-    return { from: state.meta?.first_date || "2000-01-01", to: last, status: "", q: "", dlang: "", fulltext: false, sort: "date", dir: "desc", preset: 0 };
+    return { from: addDays(last, -6), to: last, status: [], q: "", dlang: "", chamber: "", fulltext: false, sort: "date", dir: "desc", preset: 7 };
+  }
+  const STATUS_ORDER = ["relevant", "review", "not_relevant"];
+  const KPI_STATUS = {
+    relevant: ["relevant"],
+    relevant_review: ["relevant", "review"],
+    review: ["review"],
+    not_relevant: ["not_relevant"],
+  };
+  function statusList(value) {
+    const raw = Array.isArray(value) ? value : String(value || "").split(",");
+    const found = new Set();
+    for (const item of raw) {
+      const s = String(item || "").trim();
+      if (s === "relevant" || s === "review" || s === "not_relevant") found.add(s);
+      else if (s === "pending") found.add("review");
+      else if (s === "relevant_review") { found.add("relevant"); found.add("review"); }
+    }
+    return STATUS_ORDER.filter((s) => found.has(s));
+  }
+  function bannerPeriod(n) {
+    const f = state.filters;
+    if (f.preset === 7 || f.preset === 30 || f.preset === 90) return t("bannerLast", { n, d: f.preset });
+    return t("bannerRange", { n, from: fmtDate(f.from), to: fmtDate(f.to) });
   }
   function qs(extra = {}) {
     const f = { ...state.filters, ...extra };
     const p = new URLSearchParams();
-    for (const k of ["from", "to", "status", "q", "dlang", "sort", "dir", "limit", "offset"]) if (f[k] !== undefined && f[k] !== "" && f[k] !== null) p.set(k, f[k]);
+    for (const k of ["from", "to", "q", "dlang", "chamber", "sort", "dir", "limit", "offset"]) if (f[k] !== undefined && f[k] !== "" && f[k] !== null) p.set(k, f[k]);
+    const statuses = statusList(f.status);
+    if (statuses.length) p.set("status", statuses.join(","));
     if (f.fulltext) p.set("fulltext", "1");
     return p.toString();
-  }
-
-  async function loadStats() {
-    state.stats = await api("/api/stats?" + qs());
   }
 
   async function loadDecisions(append = false) {
     const offset = append ? state.rows.length : 0;
     const list = await api("/api/decisions?" + qs({ limit: 50, offset }));
-    state.rows = append ? state.rows.concat(list.rows) : list.rows;
-    state.total = list.total;
+    return { rows: append ? state.rows.concat(list.rows) : list.rows, total: list.total };
   }
 
+  let dashboardRender = 0;
   async function renderDashboard() {
+    const renderId = ++dashboardRender;
     const app = $("#app");
     if (!state.filters) state.filters = defaultFilters();
     if (!state.stats) app.innerHTML = `<div class="page"><div class="card card-pad muted">…</div></div>`;
-    try { await loadStats(); } catch (e) { app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`; return; }
-    if (state.view !== "dashboard") return;
+    const query = qs({ chamber: "" });
+    let data;
+    try { data = await api("/api/stats?" + query); } catch (e) {
+      if (renderId !== dashboardRender) return;
+      app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`;
+      return;
+    }
+    if (renderId !== dashboardRender || state.view !== "dashboard" || qs({ chamber: "" }) !== query) return;
+    state.stats = data;
     const s = state.stats, m = state.meta || {};
     const hour = new Date().getHours();
-    const greet = hour < 11 ? t("goodMorning") : hour < 17 ? t("goodDay") : t("goodEvening");
-    const open = (s.review || 0) + (s.pending || 0);
+    const greet = hour < 12 ? t("goodMorning") : hour < 18 ? t("goodAfternoon") : t("goodEvening");
+    state.filters.status = statusList(state.filters.status);
+    const open = s.review || 0;
 
     const weeks = s.weekly || [];
     const maxW = Math.max(1, ...weeks.map((w) => w.total));
+    let prevMonth = "";
     const bars = weeks.map((w) => {
       const th = (w.total / maxW) * 100, rh = (w.relevant / maxW) * 100;
-      return `<div class="bar" data-tip="${fmtDate(w.week)}: ${w.relevant}/${w.total}"><div class="t" style="height:${Math.max(th - rh, 0)}%"></div><div class="r" style="height:${rh}%"></div></div>`;
+      const d = new Date(String(w.week).length <= 10 ? w.week + "T00:00:00" : w.week);
+      const key = isNaN(d) ? "" : `${d.getFullYear()}-${d.getMonth()}`;
+      const month = key && key !== prevMonth ? d.toLocaleDateString(locale(), { month: "short", year: "numeric" }) : "";
+      if (key) prevMonth = key;
+      const week = String(w.week).slice(0, 10);
+      return `<div class="bar" data-week="${week}" data-tip="${fmtDate(week)}: ${w.relevant}/${w.total}"><div class="t" style="height:${Math.max(th - rh, 0)}%"></div><div class="r" style="height:${rh}%"></div>${month ? `<span class="mlabel">${esc(month)}</span>` : ""}</div>`;
+    }).join("") || `<div class="muted small">–</div>`;
+    const chambers = s.by_chamber || [];
+    const maxC = Math.max(1, ...chambers.map((c) => Number(c.total) || 0));
+    const chamberBars = chambers.slice(0, 15).map((c) => {
+      const n = Number(c.relevant) || 0;
+      const total = Number(c.total) || 0;
+      const th = (total / maxC) * 100, rh = (n / maxC) * 100;
+      return `<div class="vcol" data-chamber="${esc(c.chamber)}" data-tip="${esc(c.chamber)}: ${n}/${total}"><div class="vplot"><div class="t" style="height:${Math.max(th - rh, 0)}%"></div><div class="r" style="height:${rh}%"></div></div><span class="vname">${esc(c.chamber)}</span></div>`;
     }).join("") || `<div class="muted small">–</div>`;
 
     app.innerHTML = `
     <div class="page">
       <section class="banner">
         <div>
-          <p class="eyebrow">${esc(greet)}</p>
-          <h1>${esc(t("hello", { greet, name: firstName(state.user) }))}<br><span class="hl">${esc(t("bannerLine", { n: s.relevant || 0 }))}</span></h1>
-          <p>${esc(open ? t("bannerOpen", { n: open }) : t("bannerNone"))}</p>
+          <h1>${esc(t("hello", { greet, name: firstName(state.user) }))}<br><span class="hl">${esc(bannerPeriod(s.relevant || 0))}</span></h1>
+          <p class="${open ? "open" : ""}">${esc(open ? t("bannerOpen", { n: open }) : t("bannerNone"))}</p>
         </div>
         <div class="banner-side">
           ${esc(t("latestDecision"))}<strong>${fmtDate(m.last_date)}</strong><br>
@@ -181,41 +224,57 @@
 
       <section class="kpis">
         ${kpi("relevant", "k-rel", s.relevant, t("kpiRelevant"), t("kpiRelevantSub", { s: s.summarised || 0 }))}
-        ${kpi("not_relevant", "k-not", s.not_relevant, t("kpiNot"), t("kpiNotSub", { n: s.total || 0 }))}
+        ${kpi("relevant_review", "k-both", `<span class="n-rel">${s.relevant || 0}</span><span class="n-plus"> + </span><span class="n-rev">${s.review || 0}</span>`, t("kpiBoth"), t("kpiBothSub"))}
         ${kpi("review", "k-review", s.review, t("kpiReview"), t("kpiReviewSub"))}
-        ${kpi("pending", "k-pending", s.pending, t("kpiPending"), t("kpiPendingSub"))}
+        ${kpi("not_relevant", "k-not", s.not_relevant, t("kpiNot"), t("kpiNotSub", { n: s.total || 0 }))}
       </section>
 
       <section class="insights">
-        <div class="card card-pad"><p class="eyebrow">${esc(t("weekly"))}</p><div class="chart">${bars}</div>
-          <div class="legend"><span><i style="background:var(--line-2)"></i>${esc(t("legendAll"))}</span><span><i style="background:var(--teal)"></i>${esc(t("legendRel"))}</span></div></div>
-        <div class="card card-pad"><p class="eyebrow">${esc(t("byChamber"))}</p>
-          <ul class="mini-list">${(s.by_chamber || []).map((c) => `<li><span title="${esc(c.chamber)}">${esc(c.chamber)}</span><strong>${c.relevant}</strong></li>`).join("") || `<li class="muted">–</li>`}</ul></div>
+        <div class="card card-pad"><p class="eyebrow">${esc(t("weekly"))}</p>
+          <div class="legend"><span><i style="background:var(--line-2)"></i>${esc(t("legendAll"))}</span><span><i style="background:var(--teal)"></i>${esc(t("legendRel"))}</span></div>
+          <div class="week-chart"><div class="chart">${bars}</div></div></div>
         <div class="card card-pad"><p class="eyebrow">${esc(t("activity"))}</p>
           <div class="stat-line"><span>${esc(t("imported24h"))}</span><b>${s.imported_24h || 0}</b></div>
           <div class="stat-line"><span>${esc(t("manualDecisions"))}</span><b>${s.manual || 0}</b></div>
-          <div class="stat-line"><span>${esc(t("backlogTriage"))}</span><span class="row-gap"><b>${m.triage_pending ?? "–"}</b>${!m.engines?.triage ? `<span class="pill pill-grey">${esc(t("notConnected2"))}</span>` : m.triage_pending ? `<button class="btn btn-sm" data-job="triage">${esc(t("runTriage"))}</button>` : ""}</span></div>
-          <div class="stat-line"><span>${esc(t("backlogSummaries"))}</span><span class="row-gap"><b>${m.summaries_pending ?? "–"}</b>${!m.engines?.summary ? `<span class="pill pill-grey">${esc(t("notConnected2"))}</span>` : m.summaries_pending ? `<button class="btn btn-sm" data-job="summaries">${esc(t("runSummaries"))}</button>` : ""}</span></div>
+          <div class="stat-line"><span>${esc(t("backlogTriage"))}</span><span class="row-gap"><b>${s.pending ?? 0}</b>${!m.engines?.triage ? `<span class="pill pill-grey">${esc(t("notConnected2"))}</span>` : s.pending ? `<button class="btn btn-sm" data-job="triage">${esc(t("runTriage"))}</button>` : ""}</span></div>
+          <div class="stat-line"><span>${esc(t("backlogSummaries"))}</span><span class="row-gap"><b>${Math.max(0, (s.relevant || 0) - (s.summarised || 0))}</b>${!m.engines?.summary ? `<span class="pill pill-grey">${esc(t("notConnected2"))}</span>` : (s.relevant || 0) > (s.summarised || 0) ? `<button class="btn btn-sm" data-job="summaries">${esc(t("runSummaries"))}</button>` : ""}</span></div>
         </div>
+        <div class="card card-pad">
+          <p class="eyebrow">${esc(t("byChamberChart"))}</p>
+          <div class="legend"><span><i style="background:var(--line-2)"></i>${esc(t("legendAll"))}</span><span><i style="background:var(--teal)"></i>${esc(t("legendRel"))}</span></div>
+          <div class="chart chart-chambers">${chamberBars}</div>
+        </div>
+        <div class="card card-pad"><p class="eyebrow">${esc(t("byChamber"))}</p>
+          <ul class="mini-list">${chambers.slice(0, 15).map((c) => `<li><span title="${esc(c.chamber)}">${esc(c.chamber)}</span><strong>${c.relevant}</strong></li>`).join("") || `<li class="muted">–</li>`}</ul></div>
       </section>
     </div>`;
     bindDashboard();
   }
 
+  let browserRender = 0;
   async function renderBrowser(append = false) {
+    const renderId = ++browserRender;
     const app = $("#app");
     if (!state.filters) state.filters = defaultFilters();
+    state.filters.status = statusList(state.filters.status);
     const keptScroll = append ? $(".table-scroll")?.scrollTop || 0 : 0;
     if (!append && state.total === undefined) app.innerHTML = `<div class="page"><div class="card card-pad muted">…</div></div>`;
-    try { await loadDecisions(append); } catch (e) { app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`; return; }
-    if (state.view !== "browser") return;
+    let loaded;
+    try { loaded = await loadDecisions(append); } catch (e) {
+      if (renderId !== browserRender) return;
+      app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`;
+      return;
+    }
+    if (renderId !== browserRender || state.view !== "browser") return;
+    state.rows = loaded.rows;
+    state.total = loaded.total;
     const f = state.filters;
     app.innerHTML = `
     <div class="page page-browser">
       <section class="card">
         <div class="filters">${filtersHtml()}</div>
         <div class="table-head"><div><p class="eyebrow">${esc(t("decisions"))}</p><h2>${esc(t("results", { n: state.total }))}</h2></div>
-          <div class="presets">${["", "relevant", "review", "pending", "not_relevant"].map((st) => `<button class="chip ${f.status === st ? "active" : ""}" data-status="${st}">${esc(st ? t("st_" + st) : t("all"))}</button>`).join("")}</div></div>
+          <div class="presets status-chips">${statusChips(f)}</div></div>
         <div class="table-scroll">${state.rows.length ? tableHtml() : `<div class="empty">${esc(t("noResults"))}</div>`}</div>
         <div class="table-foot"><span>${state.rows.length} / ${state.total}</span>
           ${state.rows.length < state.total ? `<button class="btn btn-sm" id="moreBtn">${esc(t("loadMore"))}</button>` : ""}</div>
@@ -231,6 +290,7 @@
       <div class="field"><label for="fTo">${esc(t("to"))}</label><input class="input" type="date" id="fTo" value="${esc(f.to)}"></div>
       <div class="field"><label title="${esc(t("presetHint"))}">${esc(t("period"))}</label>
         <div class="presets">${[7, 30, 90, 0].map((n) => `<button class="chip ${f.preset === n ? "active" : ""}" data-preset="${n}">${esc(n ? t("last" + n) : t("allTime"))}</button>`).join("")}</div></div>
+      ${state.view === "browser" && f.chamber ? `<div class="field"><label>${esc(t("colChamber"))}</label><button type="button" class="chip active chamber" id="clearChamber" title="${esc(t("clearChamber"))}">${esc(f.chamber)} ×</button></div>` : ""}
       <div class="field grow"><label for="fQ">${esc(t("search"))}</label><input class="input" id="fQ" placeholder="${esc(t("searchPh"))}" value="${esc(f.q)}"></div>
       <label class="check"><input type="checkbox" id="fFull" ${f.fulltext ? "checked" : ""}> ${esc(t("fulltext"))}</label>
       <div class="field"><label for="fLang">${esc(t("decisionLang"))}</label>
@@ -246,6 +306,7 @@
     $("#fQ").addEventListener("input", (e) => { state.filters.q = e.target.value; clearTimeout(timer); timer = setTimeout(() => keepFocus("#fQ", render), 400); });
     $("#fFull").addEventListener("change", (e) => { state.filters.fulltext = e.target.checked; refresh(); });
     $("#fLang").addEventListener("change", (e) => { state.filters.dlang = e.target.value; refresh(); });
+    $("#clearChamber")?.addEventListener("click", () => { state.filters.chamber = ""; refresh(); });
     app.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
       const n = Number(b.dataset.preset), last = state.meta?.last_date || isoDate(new Date());
       Object.assign(state.filters, n ? { from: addDays(last, -(n - 1)), to: last, preset: n } : { from: state.meta?.first_date || "2000-01-01", to: last, preset: 0 });
@@ -253,8 +314,14 @@
     }));
   }
 
+  function statusChips() {
+    const selected = new Set(statusList(state.filters.status));
+    const chips = [["", t("all")], ["relevant", t("st_relevant")], ["review", t("st_review")], ["not_relevant", t("st_not_relevant")]];
+    return chips.map(([st, label]) => `<button class="chip ${(!st && selected.size === 0) || (st && selected.has(st)) ? "active" : ""}" data-status="${st}">${esc(label)}</button>`).join("");
+  }
+
   function kpi(status, cls, n, label, sub) {
-    return `<button class="kpi ${cls} ${state.filters.status === status ? "active" : ""}" data-status="${status}">
+    return `<button class="kpi ${cls}" data-status="${status}">
       <div class="num">${n ?? 0}</div><div class="lbl">${esc(label)}</div><div class="sub">${esc(sub)}</div></button>`;
   }
 
@@ -277,7 +344,7 @@
       <td>${statusBadge(r.status)}</td>
       <td class="title-cell"><div class="t">${esc((r.title || "").replace(/,\s*$/, ""))}</div>${r[sumKey] ? `<div class="s">${esc(r[sumKey])}</div>` : ""}</td>
       <td><span class="tag">${esc(r.language || "–")}</span></td>
-      <td>${r.status === "pending" ? `<span class="who">–</span>` : whoHtml(r)}</td>
+      <td>${whoHtml(r)}</td>
       <td class="small">${esc(r.chamber || "–")}</td>
     </tr>`).join("")}
     </tbody></table>`;
@@ -287,9 +354,21 @@
     const app = $("#app");
     bindFilters(renderDashboard);
     app.querySelectorAll(".kpi[data-status]").forEach((b) => b.addEventListener("click", () => {
-      const st = b.dataset.status;
-      state.filters.status = state.filters.status === st ? "" : st;
-      renderDashboard();
+      state.filters.status = KPI_STATUS[b.dataset.status] || [];
+      go("browser");
+    }));
+    app.querySelectorAll(".week-chart .bar[data-week]").forEach((bar) => bar.addEventListener("click", () => {
+      const start = bar.dataset.week;
+      const end = addDays(start, 6);
+      const from = state.filters.from > start ? state.filters.from : start;
+      const to = state.filters.to < end ? state.filters.to : end;
+      Object.assign(state.filters, { from, to, preset: null, status: [] });
+      go("browser");
+    }));
+    app.querySelectorAll(".chart-chambers .vcol[data-chamber]").forEach((col) => col.addEventListener("click", () => {
+      state.filters.chamber = col.dataset.chamber;
+      state.filters.status = [];
+      go("browser");
     }));
     app.querySelectorAll("[data-job]").forEach((b) => b.addEventListener("click", () => startJob(b.dataset.job)));
   }
@@ -297,8 +376,14 @@
   function bindBrowser() {
     const app = $("#app");
     bindFilters(renderBrowser);
-    app.querySelectorAll("[data-status]").forEach((b) => b.addEventListener("click", () => {
-      state.filters.status = b.dataset.status;
+    app.querySelectorAll(".status-chips [data-status]").forEach((b) => b.addEventListener("click", () => {
+      const st = b.dataset.status;
+      if (!st) state.filters.status = [];
+      else {
+        const selected = new Set(statusList(state.filters.status));
+        if (selected.has(st)) selected.delete(st); else selected.add(st);
+        state.filters.status = STATUS_ORDER.filter((s) => selected.has(s));
+      }
       renderBrowser();
     }));
     app.querySelectorAll("[data-sort]").forEach((th) => th.addEventListener("click", () => {
@@ -375,9 +460,9 @@
 
   function tabStatus(id) {
     const d = state.details[id];
-    if (!d) return "pending";
+    if (!d) return "review";
     const r = d.triage?.relevance_decision;
-    return !d.triage ? "pending" : r === "relevant" ? "relevant" : r === "not_relevant" ? "not_relevant" : "review";
+    return r === "relevant" ? "relevant" : r === "not_relevant" ? "not_relevant" : "review";
   }
   function tabsHtml() {
     const colors = { relevant: "var(--teal)", not_relevant: "var(--line-3)", review: "var(--orange)", pending: "var(--muted)" };
@@ -510,7 +595,7 @@
     const status = tabStatus(d.decision_id);
     const head = `<div class="panel-head"><div><p class="eyebrow">${esc(t("relevance"))}</p></div>
       <button class="btn btn-teal btn-sm" id="relBtn">${esc(t("changeRelevance"))}</button></div>`;
-    if (!tr) return `${head}<div class="panel-body"><div class="rel-top">${statusBadge("pending")}</div><div class="notice">${esc(t("noTriage"))}</div></div>`;
+    if (!tr) return `${head}<div class="panel-body"><div class="rel-top">${statusBadge("review")}</div><div class="notice">${esc(t("noTriage"))}</div></div>`;
     const rawHits = (tr.classify_rules && (Array.isArray(tr.classify_rules) ? tr.classify_rules.length : tr.classify_rules))
       ? tr.classify_rules : tr.hits;
     let hits = [];
