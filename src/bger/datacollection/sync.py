@@ -45,6 +45,7 @@ import requests
 from psycopg.types.json import Jsonb
 
 from bger.datacollection.parse import parse_decision
+from bger.triage.service import TABLE as TRIAGE_TABLE
 
 try:
     from dotenv import load_dotenv
@@ -212,8 +213,8 @@ def save_decision(conn, row: dict, considerations: list[dict], refs: list[str]):
                     [(row["decision_id"], r) for r in refs],
                 )
         conn.execute(
-            "INSERT INTO triage (decision_id, decision_date, court, relevance_decision, decision_block, updated_at) "
-            "SELECT decision_id, decision_date, court, 'review', false, now() FROM decisions WHERE decision_id = %s "
+            f"INSERT INTO {TRIAGE_TABLE} (decision_id, relevance_decision, classify_label, updated_at) "
+            "SELECT decision_id, 'review', 'review', now() FROM decisions WHERE decision_id = %s "
             "ON CONFLICT (decision_id) DO NOTHING",
             (row["decision_id"],),
         )

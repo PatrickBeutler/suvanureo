@@ -6,21 +6,21 @@ from bger.summary import service as summary_service
 from bger.triage import service as triage_service
 
 STATUS_SQL = (
-    "CASE WHEN t.relevance_decision = 'relevant' THEN 'relevant' "
-    "WHEN t.relevance_decision = 'not_relevant' THEN 'not_relevant' ELSE 'review' END"
+    f"CASE WHEN ({triage_service.LABEL_SQL}) = 'relevant' THEN 'relevant' "
+    f"WHEN ({triage_service.LABEL_SQL}) = 'not_relevant' THEN 'not_relevant' ELSE 'review' END"
 )
 STATUS_FILTERS = {
-    "relevant": "t.relevance_decision = 'relevant'",
-    "not_relevant": "t.relevance_decision = 'not_relevant'",
-    "review": "coalesce(t.relevance_decision, 'review') NOT IN ('relevant', 'not_relevant')",
-    "relevant_review": "coalesce(t.relevance_decision, 'review') <> 'not_relevant'",
+    "relevant": f"({triage_service.LABEL_SQL}) = 'relevant'",
+    "not_relevant": f"({triage_service.LABEL_SQL}) = 'not_relevant'",
+    "review": f"coalesce({triage_service.LABEL_SQL}, 'review') NOT IN ('relevant', 'not_relevant')",
+    "relevant_review": f"coalesce({triage_service.LABEL_SQL}, 'review') <> 'not_relevant'",
     "pending": "t.decision_id IS NULL",
-    "open": "coalesce(t.relevance_decision, 'review') NOT IN ('relevant', 'not_relevant')",
+    "open": f"coalesce({triage_service.LABEL_SQL}, 'review') NOT IN ('relevant', 'not_relevant')",
     "manual": "m.decision_id IS NOT NULL",
 }
 SORTS = {
     "date": "d.decision_date", "published": "d.publication_date", "docket": "d.docket_number",
-    "score": "coalesce(t.relevance_score, t.ranking_score)", "chamber": "d.chamber", "status": STATUS_SQL,
+    "score": "t.ranking_score", "chamber": "d.chamber", "status": STATUS_SQL,
 }
 
 
@@ -71,7 +71,7 @@ def _manual_join() -> str:
 
 
 _FROM_BASE = (
-    "FROM decisions d LEFT JOIN triage t ON t.decision_id = d.decision_id "
+    f"FROM decisions d LEFT JOIN {triage_service.TABLE} t ON t.decision_id = d.decision_id "
     "LEFT JOIN LATERAL (SELECT short_description_de, short_description_fr, summary_block, author "
     "  FROM summaries x WHERE x.decision_id = d.decision_id "
     "  ORDER BY x.summary_block DESC NULLS LAST, x.updated_at DESC LIMIT 1) s ON true "
@@ -92,7 +92,7 @@ def stats(f: dict) -> dict:
         f"count(*) FILTER (WHERE {STATUS_FILTERS['review']}) AS review, "
         f"count(*) FILTER (WHERE {STATUS_FILTERS['pending']}) AS pending, "
         f"count(*) FILTER (WHERE {STATUS_FILTERS['manual']}) AS manual, "
-        f"count(*) FILTER (WHERE t.relevance_decision = 'relevant' AND s.short_description_de IS NOT NULL) AS summarised, "
+        f"count(*) FILTER (WHERE ({triage_service.LABEL_SQL}) = 'relevant' AND s.short_description_de IS NOT NULL) AS summarised, "
         f"count(*) FILTER (WHERE d.creation_date > now() - interval '24 hours') AS imported_24h "
         f"{_from()} WHERE {where}", p)
     chambers = db.query(
@@ -115,8 +115,8 @@ def list_decisions(f: dict) -> dict:
     rows = db.query(
         f"SELECT d.decision_id, d.docket_number, d.decision_date, d.publication_date, d.chamber, "
         f"d.title, d.language, d.creation_date, "
-        f"coalesce(t.relevance_score, t.ranking_score) AS relevance_score, t.relevance_decision, "
-        f"coalesce(t.decision_block, false) AS decision_block, "
+        f"t.ranking_score AS relevance_score, ({triage_service.LABEL_SQL}) AS relevance_decision, "
+        f"(m.decision_id IS NOT NULL) AS decision_block, "
         f"coalesce(m.decided_by, s.author) AS decided_by, {STATUS_SQL} AS status, "
         f"s.short_description_de, s.short_description_fr, "
         f"s.summary_block {_from()} WHERE {where} "

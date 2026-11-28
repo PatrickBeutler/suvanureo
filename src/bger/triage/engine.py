@@ -20,8 +20,7 @@ and optionally any of the existing triage columns:
     relevance_score (0..100), rules_version, rule_score, selected, band, reason, hits,
     explanation, explanation_prompt, char_count, judge_count, subject
 
-triage_service.py stores the result with decision_block = false and never overwrites
-manual or reference decisions (decision_block = true).
+triage_service.py stores classify_label on triage and does not overwrite a label a lawyer set in triage_manual.
 """
 
 from bger.llm import loader

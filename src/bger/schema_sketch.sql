@@ -127,16 +127,27 @@ ALTER TABLE citations      ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_runs      ENABLE ROW LEVEL SECURITY;
 
 
--- 1) Triage: one assessment per decision (re-running triage overwrites it)
-CREATE TABLE IF NOT EXISTS triage (
-    id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    decision_id         text NOT NULL UNIQUE
-                        REFERENCES decisions (decision_id) ON DELETE CASCADE,
-    relevance_score     numeric(5,2) CHECK (relevance_score BETWEEN 0 AND 100),  -- 0 = irrelevant, 100 = highly relevant
-    relevance_decision  text,         -- e.g. 'relevant' / 'not_relevant' / 'review'
-    decision_block      boolean NOT NULL DEFAULT false,  -- true = locked (ground truth), never overwritten automatically
-    created_at          timestamptz NOT NULL DEFAULT now(),
-    updated_at          timestamptz NOT NULL DEFAULT now()
+-- The app reads and writes the existing table triage.
+-- triage_testing below is only the column contract of that classification.
+-- classify_label is relevant, irrelevant, or review.
+-- ground_truth is the human reference label (relevant / irrelevant).
+CREATE TABLE IF NOT EXISTS triage_testing (
+    id                     bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    decision_id            text NOT NULL UNIQUE
+                           REFERENCES decisions (decision_id) ON DELETE CASCADE,
+    updated_at             timestamptz NOT NULL DEFAULT now(),
+    classify_label         text,
+    classify_source        text,
+    ranking_score          integer,
+    classify_issue         text,
+    classify_reason        text,
+    classify_evidence      jsonb,
+    classify_rules         jsonb,
+    classify_model         text,
+    classify_prompt        text,
+    classify_error         text,
+    classify_rules_version text,
+    ground_truth           text
 );
 
 
@@ -157,24 +168,8 @@ CREATE INDEX IF NOT EXISTS summaries_decision_idx ON summaries (decision_id);
 
 
 -- Same protection as the other tables
-ALTER TABLE triage    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE triage_testing ENABLE ROW LEVEL SECURITY;
 ALTER TABLE summaries ENABLE ROW LEVEL SECURITY;
-
-
--- Columns of the triage engine (colleagues), as in the Supabase project
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS decision_date       date;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS rules_version       text;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS rule_score          numeric;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS selected            boolean;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS band                text;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS reason              text;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS hits                jsonb;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS explanation         text;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS explanation_prompt  text;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS char_count          integer;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS judge_count         integer;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS subject             text;
-ALTER TABLE triage ADD COLUMN IF NOT EXISTS court               text;
 
 CREATE TABLE IF NOT EXISTS rulesets (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

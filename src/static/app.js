@@ -72,11 +72,6 @@
   }
 
   function statusBadge(status) { return `<span class="badge st-${esc(status)}">${esc(t("st_" + status))}</span>`; }
-  function scoreHtml(score) {
-    if (score === null || score === undefined) return `<span class="muted">–</span>`;
-    const v = Math.max(0, Math.min(100, Number(score)));
-    return `<span class="score"><span class="track"><span class="fill" style="width:${v}%"></span></span>${Math.round(v)}</span>`;
-  }
   function whoHtml(tr) {
     if (!tr) return `<span class="who">–</span>`;
     if (!tr.decision_block) return `<span class="who">🤖 ${esc(t("whoAi"))}</span>`;
@@ -256,6 +251,7 @@
     const renderId = ++browserRender;
     const app = $("#app");
     if (!state.filters) state.filters = defaultFilters();
+    if (state.filters.sort === "score") state.filters.sort = "date";
     state.filters.status = statusList(state.filters.status);
     const keptScroll = append ? $(".table-scroll")?.scrollTop || 0 : 0;
     if (!append && state.total === undefined) app.innerHTML = `<div class="page"><div class="card card-pad muted">…</div></div>`;
@@ -334,13 +330,12 @@
     };
     const sumKey = state.lang === "fr" ? "short_description_fr" : "short_description_de";
     return `<table class="list"><thead><tr>
-      ${th("docket", t("colDocket"))}${th("date", t("colDate"))}${th("score", t("colScore"))}${th("status", t("colStatus"))}
+      ${th("docket", t("colDocket"))}${th("date", t("colDate"))}${th("status", t("colStatus"))}
       ${th(null, t("colTitle"))}${th(null, t("colLang"))}${th(null, t("colWho"))}${th("chamber", t("colChamber"))}
     </tr></thead><tbody>
     ${state.rows.map((r) => `<tr class="row" data-open="${esc(r.decision_id)}" data-docket="${esc(r.docket_number)}">
       <td class="docket">${esc(r.docket_number)}</td>
       <td class="nowrap">${fmtDate(r.decision_date)}</td>
-      <td>${scoreHtml(r.relevance_score)}</td>
       <td>${statusBadge(r.status)}</td>
       <td class="title-cell"><div class="t">${esc((r.title || "").replace(/,\s*$/, ""))}</div>${r[sumKey] ? `<div class="s">${esc(r[sumKey])}</div>` : ""}</td>
       <td><span class="tag">${esc(r.language || "–")}</span></td>
@@ -582,19 +577,29 @@
     if (h == null || h === "") return "";
     if (typeof h !== "object") return `<span class="hit">${esc(h)}</span>`;
     const matched = h.hit === true || h.status === "matched";
-    const missed = h.hit === false || h.status === "not_matched";
-    if (missed) return "";
-    const label = h.term || h.detail || h.evidence || h.id || "";
+    if (h.status && h.status !== "matched") return "";
+    const label = h.id && h.detail ? `${h.id} · ${h.detail}` : (h.term || h.detail || h.evidence || h.id || "");
     if (!label) return "";
     const extra = h.count ? ` ×${h.count}` : "";
     return `<span class="hit${matched ? " hit-on" : ""}" title="${esc(h.excerpt || h.evidence || "")}">${esc(label)}${esc(extra)}</span>`;
   }
 
+  function evidenceHtml(raw) {
+    let items = [];
+    try { items = Array.isArray(raw) ? raw : (typeof raw === "string" && raw ? JSON.parse(raw) : []); } catch { items = []; }
+    if (!items.length) return "";
+    return `<div class="evidence">${items.slice(0, 2).map((item) => `<blockquote><span class="loc">${esc(item.location || "")}</span>${esc(item.quote || "")}</blockquote>`).join("")}</div>`;
+  }
+
   function relevanceHtml(d) {
     const tr = d.triage;
     const status = tabStatus(d.decision_id);
+    const locked = !!(tr && tr.decision_block);
     const head = `<div class="panel-head"><div><p class="eyebrow">${esc(t("relevance"))}</p></div>
-      <button class="btn btn-teal btn-sm" id="relBtn">${esc(t("changeRelevance"))}</button></div>`;
+      <div class="row-gap">
+        ${locked ? "" : `<button class="btn btn-sm" id="triageBtn">${esc(t("runOneTriage"))}</button>`}
+        <button class="btn btn-teal btn-sm" id="relBtn">${esc(t("changeRelevance"))}</button>
+      </div></div>`;
     if (!tr) return `${head}<div class="panel-body"><div class="rel-top">${statusBadge("review")}</div><div class="notice">${esc(t("noTriage"))}</div></div>`;
     const rawHits = (tr.classify_rules && (Array.isArray(tr.classify_rules) ? tr.classify_rules.length : tr.classify_rules))
       ? tr.classify_rules : tr.hits;
@@ -602,23 +607,28 @@
     try { hits = Array.isArray(rawHits) ? rawHits : (typeof rawHits === "string" ? JSON.parse(rawHits) : []); } catch { hits = []; }
     const manual = !!tr.manual;
     const lockLbl = tr.decision_block ? `<span class="lock">🔒 ${esc(manual ? t("locked") : t("lockedRef"))}</span>` : "";
-    const explanation = tr.explanation || tr.reason;
+    const issue = tr.classify_issue || "";
+    const reason = tr.classify_reason || tr.explanation || tr.reason || "";
+    const source = tr.classify_source === "rule" ? t("sourceRule") : tr.classify_source === "apertus" ? t("sourceApertus") : "";
     const hitBlock = hits.length ? `<div class="hits">${hits.slice(0, 12).map(hitHtml).join("")}</div>` : "";
-    const why = (explanation || hitBlock)
-      ? `<details class="fold"><summary>${esc(t("why"))}</summary>${explanation ? `<div class="explain">${esc(explanation)}</div>` : ""}${hitBlock}</details>`
+    const evidence = evidenceHtml(tr.classify_evidence);
+    const why = (issue || reason)
+      ? `<div class="explain">${issue ? `<p class="issue">${esc(issue)}</p>` : ""}${reason ? `<p>${esc(reason)}</p>` : ""}</div>`
       : "";
-    return `${head}<div class="panel-body">
-      <div class="rel-top">
-        <div class="rel-score">${tr.relevance_score !== null && tr.relevance_score !== undefined ? Math.round(tr.relevance_score) : "–"}<small> / 100</small></div>
-        ${statusBadge(status)} ${lockLbl}
-      </div>
-      <dl class="kv">
+    const meta = `<dl class="kv">
+        ${source ? `<dt>${esc(t("source"))}</dt><dd>${esc(source)}</dd>` : ""}
         <dt>${esc(t("decidedBy"))}</dt><dd>${whoHtml(tr)}</dd>
         <dt>${esc(t("updated"))}</dt><dd>${fmtDateTime(tr.updated_at)}</dd>
-        ${tr.rules_version && !manual ? `<dt>${esc(t("rules"))}</dt><dd>${esc(tr.rules_version)}</dd>` : ""}
+        ${(tr.rules_version || tr.classify_rules_version) && !manual ? `<dt>${esc(t("rules"))}</dt><dd>${esc(tr.rules_version || tr.classify_rules_version)}</dd>` : ""}
         ${tr.manual_comment ? `<dt>${esc(t("comment"))}</dt><dd>${esc(tr.manual_comment)}</dd>` : ""}
-      </dl>
+      </dl>`;
+    const score = tr.relevance_score !== null && tr.relevance_score !== undefined
+      ? `<div class="rel-score">${Math.round(tr.relevance_score)}<small> / 100</small></div>` : "";
+    return `${head}<div class="panel-body">
+      <div class="rel-top">${score}${statusBadge(status)} ${lockLbl}</div>
       ${why}
+      ${tr.classify_error ? `<p class="notice">${esc(tr.classify_error)}</p>` : ""}
+      <details class="fold"><summary>${esc(t("details"))}</summary>${meta}${evidence}${hitBlock}</details>
     </div>`;
   }
 
@@ -712,6 +722,20 @@
       document.querySelectorAll("[data-cite]").forEach((b) => b.addEventListener("click", () => openTab(b.dataset.cite, b.dataset.cdocket, true)));
     }
     scope.querySelector("#relBtn")?.addEventListener("click", () => relevanceModal(d));
+    scope.querySelector("#triageBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = t("triageRunning");
+      try {
+        await api(`/api/decisions/${encodeURIComponent(d.decision_id)}/triage`, { method: "POST", body: {} });
+        toast(t("triageDone"));
+        await refreshDecision(d.decision_id);
+      } catch (err) {
+        toast(err.message, "error");
+        btn.disabled = false;
+        btn.textContent = t("runOneTriage");
+      }
+    });
     scope.querySelector("#editBtn")?.addEventListener("click", () => summaryModal(d));
     scope.querySelector("#genBtn")?.addEventListener("click", () => formModal(d));
     scope.querySelector("#delBtn")?.addEventListener("click", async (e) => {
@@ -842,28 +866,43 @@
     try { state.settings = await api("/api/settings"); } catch (e) { app.innerHTML = `<div class="page"><div class="card card-pad">${esc(e.message)}</div></div>`; return; }
     if (state.view !== "settings") return;
     const s = state.settings;
-    const cfgCard = (title, desc, c) => `<div class="card card-pad">
-      <p class="eyebrow">${esc(t("navSettings"))}</p><h2>${esc(title)}</h2>
-      <p class="muted">${esc(desc)}</p>
-      <div class="row-gap"><span class="pill pill-orange">${esc(t("cfgNext"))}</span>
-        <span class="small muted">${esc(t("cfgFile"))}: <span class="cfg-file">${esc(c.file)}</span></span></div>
-      <p class="row-gap small" style="margin:12px 0 0"><span class="pill ${c.connected ? "pill-teal" : "pill-grey"}">${esc(c.connected ? t("engineConnected") : t("notConnected2"))}</span>
-        <span class="muted">${c.connected ? `${esc(t("cfgEngine"))}: <span class="cfg-file">${esc(c.engine)}</span>` : esc(t("engineNotConnected", { env: c.env }))}</span></p></div>`;
+    const cfg = s.triage.config || { active: "", versions: [] };
+    const versions = cfg.versions || [];
+    const shownId = state.triageShown || cfg.active;
+    const shown = versions.find((v) => v.id === shownId) || versions[versions.length - 1] || { id: "", model: "8b", prompt: "", rules: [] };
+    const scopes = [["parties", t("scopeParties")], ["subject", t("scopeSubject")], ["considerations", t("scopeConsiderations")], ["disposition", t("scopeDisposition")], ["full_text", t("scopeFull")]];
+    const ruleCard = (rule) => `<article class="trule" draggable="true" data-group="${esc(rule.group)}">
+      <div class="trule-top"><span class="drag" title="${esc(t("dragRule"))}">↕</span>
+        <label class="check"><input class="rule-active" type="checkbox" ${rule.active ? "checked" : ""}> ${esc(t("ruleActive"))}</label>
+        <button type="button" class="btn btn-sm rule-copy">${esc(t("ruleCopy"))}</button>
+        <button type="button" class="btn btn-sm rule-del">${esc(t("ruleDelete"))}</button></div>
+      <input class="input rule-title" value="${esc(rule.title || "")}" placeholder="${esc(t("ruleTitle"))}">
+      <input class="input rule-desc" value="${esc(rule.description || "")}" placeholder="${esc(t("ruleDesc"))}">
+      <input class="input rule-reason" value="${esc(rule.reason || "")}" placeholder="${esc(t("ruleReason"))}">
+      <select class="input rule-scope">${scopes.map(([id, label]) => `<option value="${id}" ${rule.scope === id ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
+      <textarea class="area rule-terms" placeholder="${esc(t("ruleTerms"))}">${esc((rule.terms || []).join("\n"))}</textarea>
+    </article>`;
+    const groupHtml = (group) => `<div class="rule-col"><div class="row-gap"><h3>${group === "R" ? esc(t("groupR")) : esc(t("groupK"))}</h3>
+      <button type="button" class="btn btn-sm" data-add="${group}">${esc(group === "R" ? t("ruleAddR") : t("ruleAddK"))}</button></div>
+      <div class="rule-list" id="rules-${group}" data-group="${group}">${(shown.rules || []).filter((r) => r.group === group).map(ruleCard).join("")}</div></div>`;
     app.innerHTML = `<div class="page" style="max-width:1100px">
+      <div class="card card-pad"><p class="eyebrow">${esc(t("userTitle"))}</p><h2>${esc(t("userTitle"))}</h2>
+        <p class="muted">${esc(t("userDesc"))}</p>
+        <form class="row-gap" id="userForm"><input class="input grow" id="userIn" value="${esc(state.user)}" maxlength="80" aria-label="${esc(t("userName"))}"><button class="btn btn-primary" type="submit">${esc(t("save"))}</button></form></div>
       <div><p class="eyebrow">${esc(t("navSettings"))}</p><h1 style="font-size:28px">${esc(t("settingsTitle"))}</h1><p class="muted" style="margin:4px 0 0">${esc(t("settingsSub"))}</p></div>
-      <div class="settings-grid">
-        ${cfgCard(t("cfgTriage"), t("cfgTriageDesc"), s.triage)}
-        ${cfgCard(t("cfgSummary"), t("cfgSummaryDesc"), s.summary)}
-        <div class="card card-pad"><p class="eyebrow">${esc(t("userTitle"))}</p><h2>${esc(t("userTitle"))}</h2>
-          <p class="muted">${esc(t("userDesc"))}</p>
-          <form class="row-gap" id="userForm"><input class="input grow" id="userIn" value="${esc(state.user)}" maxlength="80" aria-label="${esc(t("userName"))}"><button class="btn btn-primary" type="submit">${esc(t("save"))}</button></form></div>
-        <div class="card card-pad"><p class="eyebrow">${esc(t("apertusTitle"))}</p><h2>${esc(t("apertusTitle"))}</h2>
-          <p class="row-gap" style="margin:10px 0"><span class="pill ${s.apertus.configured ? "pill-teal" : "pill-grey"}">${esc(s.apertus.configured ? t("connected") : t("notConnected"))}</span></p>
-          <div id="modelForm" style="display:flex;flex-direction:column;gap:8px;margin:12px 0">${(s.apertus.models || []).map((id) => `<label class="option ${id === s.apertus.model ? "selected" : ""}">
-            <input type="radio" name="model" value="${esc(id)}" ${id === s.apertus.model ? "checked" : ""}>
-            <span><b>${esc(id)}</b><span class="muted small">${esc(id === "apertus-v1-5-8b" ? t("model8desc") : id === "apertus-v1-5-70b" ? t("model70desc") : "")}</span></span>
-          </label>`).join("")}</div>
-          <p class="muted small">${esc(t("apertusHelp"))}</p></div>
+      <div class="card card-pad wide-card" id="triageEditor">
+        <p class="eyebrow">${esc(t("cfgTriage"))}</p><h2>${esc(t("cfgTriage"))}</h2>
+        <p class="muted">${esc(t("triageEditorHelp"))}</p>
+        <div class="row-gap" style="margin:12px 0">
+          <label>${esc(t("version"))} <select class="input" id="triageVersion">${versions.map((v) => `<option value="${esc(v.id)}" ${v.id === shown.id ? "selected" : ""}>${esc(t("version"))} ${esc(v.id)}</option>`).join("")}</select></label>
+          <button type="button" class="btn btn-sm" id="activateVersion">${esc(t("activateVersion"))}</button>
+          <span class="pill pill-teal">${esc(t("activeVersion"))}: ${esc(cfg.active || "–")}</span>
+        </div>
+        <div class="row-gap" id="triageModel">${["8b", "70b"].map((id) => `<label class="option ${shown.model === id ? "selected" : ""}"><input type="radio" name="triageModel" value="${id}" ${shown.model === id ? "checked" : ""}><span><b>${id.toUpperCase()}</b></span></label>`).join("")}</div>
+        <label class="field-label">${esc(t("prompt"))}</label>
+        <textarea class="area" id="triagePrompt">${esc(shown.prompt || "")}</textarea>
+        <div class="two-col" style="margin-top:14px">${groupHtml("R")}${groupHtml("K")}</div>
+        <div class="row-gap" style="margin-top:14px"><button type="button" class="btn btn-primary" id="saveTriage">${esc(t("saveVersion"))}</button></div>
       </div></div>`;
     $("#userForm").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -872,16 +911,103 @@
       state.user = v; store.set("user", v); applyStaticTexts();
       toast(t("userSaved", { name: v }));
     });
-    document.querySelectorAll("#modelForm input").forEach((input) => input.addEventListener("change", async () => {
-      try {
-        const r = await api("/api/settings/model", { method: "POST", body: { model: input.value } });
-        state.settings.apertus.model = r.model;
-        if (state.meta?.apertus) state.meta.apertus.model = r.model;
-        document.querySelectorAll("#modelForm .option").forEach((el) => {
-          el.classList.toggle("selected", el.querySelector("input").value === r.model);
+    const editor = $("#triageEditor");
+    let dragEl = null;
+    const clearDropLine = () => editor.querySelectorAll(".drop-line").forEach((el) => el.remove());
+    const placeDropLine = (list, before) => {
+      const line = editor.querySelector(".drop-line") || document.createElement("div");
+      line.className = "drop-line";
+      if (before && before.parentElement === list) list.insertBefore(line, before);
+      else list.appendChild(line);
+    };
+    editor.addEventListener("dragstart", (e) => {
+      const el = e.target.closest(".trule");
+      if (!el) return;
+      dragEl = el;
+      el.classList.add("dragging");
+    });
+    editor.addEventListener("dragend", () => { clearDropLine(); dragEl?.classList.remove("dragging"); dragEl = null; });
+    editor.addEventListener("dragover", (e) => {
+      const list = e.target.closest(".rule-list");
+      if (!list || !dragEl) return;
+      e.preventDefault();
+      if (e.target.classList.contains("drop-line")) return;
+      const over = e.target.closest(".trule");
+      if (over && over !== dragEl && list.contains(over)) {
+        const rect = over.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        placeDropLine(list, after ? over.nextElementSibling : over);
+      } else placeDropLine(list, null);
+    });
+    editor.addEventListener("drop", (e) => {
+      const list = e.target.closest(".rule-list");
+      if (!list || !dragEl) return;
+      e.preventDefault();
+      const line = list.querySelector(".drop-line");
+      if (line) list.insertBefore(dragEl, line);
+      else list.appendChild(dragEl);
+      clearDropLine();
+    });
+    editor.addEventListener("click", (e) => {
+      if (e.target.classList.contains("rule-del")) { e.target.closest(".trule")?.remove(); return; }
+      if (e.target.classList.contains("rule-copy")) {
+        const el = e.target.closest(".trule");
+        const group = el.closest(".rule-list")?.dataset.group || el.dataset.group;
+        const wrap = document.createElement("div");
+        wrap.innerHTML = ruleCard({
+          group,
+          active: el.querySelector(".rule-active").checked,
+          title: el.querySelector(".rule-title").value,
+          description: el.querySelector(".rule-desc").value,
+          reason: el.querySelector(".rule-reason").value,
+          scope: el.querySelector(".rule-scope").value,
+          terms: el.querySelector(".rule-terms").value.split(/\n/).map((line) => line.trim()).filter(Boolean),
         });
-        toast(t("modelSaved", { name: r.model }));
+        el.after(wrap.firstElementChild);
+        return;
+      }
+      const add = e.target.closest("[data-add]");
+      if (!add) return;
+      const group = add.dataset.add;
+      const wrap = document.createElement("div");
+      wrap.innerHTML = ruleCard({ group, active: true, title: "", description: "", reason: "", scope: group === "R" ? "parties" : "full_text", terms: [] });
+      document.getElementById("rules-" + group).appendChild(wrap.firstElementChild);
+    });
+    const readRules = (group) => [...document.querySelectorAll(`#rules-${group} .trule`)].map((el) => ({
+      group,
+      active: el.querySelector(".rule-active").checked,
+      title: el.querySelector(".rule-title").value.trim(),
+      description: el.querySelector(".rule-desc").value.trim(),
+      reason: el.querySelector(".rule-reason").value.trim(),
+      scope: el.querySelector(".rule-scope").value,
+      terms: el.querySelector(".rule-terms").value.split(/\n/).map((line) => line.trim()).filter(Boolean),
+    }));
+    $("#triageVersion").addEventListener("change", (e) => { state.triageShown = e.target.value; renderSettings(); });
+    $("#activateVersion").addEventListener("click", async () => {
+      try {
+        const config = await api("/api/settings/triage/activate", { method: "POST", body: { id: $("#triageVersion").value } });
+        state.settings.triage.config = config;
+        state.triageShown = config.active;
+        toast(t("versionActivated", { id: config.active }));
+        renderSettings();
       } catch (err) { toast(err.message, "error"); }
+    });
+    $("#saveTriage").addEventListener("click", async () => {
+      const model = document.querySelector("input[name=triageModel]:checked")?.value || "8b";
+      try {
+        const config = await api("/api/settings/triage", { method: "POST", body: {
+          model, prompt: $("#triagePrompt").value, rules: [...readRules("R"), ...readRules("K")],
+        } });
+        state.settings.triage.config = config;
+        state.triageShown = config.active;
+        toast(t("versionSaved", { id: config.active }));
+        renderSettings();
+      } catch (err) { toast(err.message, "error"); }
+    });
+    document.querySelectorAll("#triageModel input").forEach((input) => input.addEventListener("change", () => {
+      document.querySelectorAll("#triageModel .option").forEach((el) => {
+        el.classList.toggle("selected", el.querySelector("input").checked);
+      });
     }));
   }
 

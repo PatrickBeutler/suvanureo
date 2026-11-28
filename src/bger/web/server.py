@@ -151,15 +151,48 @@ async def chat_endpoint(request):
 
 
 async def settings(request):
+    models = []
+    model_error = None
+    try:
+        models = apertus.available_models()
+    except AttributeError:
+        model_error = "model list unavailable"
     return JSON({
         "triage": {"file": str(triage_service.CONFIG_FILE.relative_to(BASE)), "env": triage_engine.ENV,
-                   "engine": triage_engine.engine_name(), "connected": triage_engine.connected()},
+                   "engine": triage_engine.engine_name(), "connected": triage_engine.connected(),
+                   "config": triage_service.load_config()},
         "summary": {"file": str(summary_service.CONFIG_FILE.relative_to(BASE)), "env": summary_engine.ENV,
                     "engine": summary_engine.engine_name(), "connected": summary_engine.connected()},
         "apertus": {"configured": apertus.configured(), "model": apertus.model_name(),
-                    "models": apertus.available_models(),
+                    "models": models, "model_error": model_error,
                     "base_url": apertus.settings()["base_url"]},
     })
+
+
+async def save_triage(request):
+    body = await request.json()
+    return JSON(triage_service.save_version(body))
+
+
+async def activate_triage(request):
+    body = await request.json()
+    try:
+        config = triage_service.activate_version(body.get("id") or "")
+    except ValueError as exc:
+        return _error(str(exc))
+    return JSON(config)
+
+
+async def run_triage_one(request):
+    decision_id = unquote(request.path_params["decision_id"])
+    try:
+        result = await asyncio.to_thread(triage_service.analyse_one, decision_id)
+    except ValueError as exc:
+        return _error(str(exc))
+    if result is None:
+        return _error("Die Relevanz ist manuell gesperrt und wurde nicht überschrieben.")
+    detail = queries.decision_detail(decision_id)
+    return JSON({"result": result, "decision": detail})
 
 
 async def set_apertus_model(request):
@@ -182,6 +215,7 @@ routes = [
     Route("/api/decisions", decisions),
     Route("/api/decisions/{decision_id}", decision),
     Route("/api/decisions/{decision_id}/relevance", set_relevance, methods=["POST"]),
+    Route("/api/decisions/{decision_id}/triage", run_triage_one, methods=["POST"]),
     Route("/api/decisions/{decision_id}/summary", save_summary, methods=["PUT"]),
     Route("/api/decisions/{decision_id}/summary", delete_summary, methods=["DELETE"]),
     Route("/api/decisions/{decision_id}/summary/generate", generate_summary, methods=["POST"]),
@@ -189,6 +223,8 @@ routes = [
     Route("/api/jobs/{kind}", start_job, methods=["POST"]),
     Route("/api/chat", chat_endpoint, methods=["POST"]),
     Route("/api/settings", settings),
+    Route("/api/settings/triage", save_triage, methods=["POST"]),
+    Route("/api/settings/triage/activate", activate_triage, methods=["POST"]),
     Route("/api/settings/model", set_apertus_model, methods=["POST"]),
     Mount("/", StaticFiles(directory=BASE / "static", html=True), name="static"),
 ]

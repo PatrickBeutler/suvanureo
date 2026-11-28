@@ -15,6 +15,7 @@ from pathlib import Path
 
 from bger import db
 from bger.summary import engine as summary_engine
+from bger.triage.service import LABEL_SQL, TABLE as TRIAGE_TABLE
 
 log = logging.getLogger("summaries")
 CONFIG_FILE = Path(__file__).resolve().parents[2] / "config" / "summary_config.json"
@@ -95,8 +96,8 @@ def generate_for(decision_id: str, force: bool = False, config: dict | None = No
 def pending_ids() -> list[str]:
     """Relevant decisions that have no summary yet."""
     rows = db.query(
-        "SELECT t.decision_id FROM triage t JOIN decisions d ON d.decision_id = t.decision_id "
-        "WHERE t.relevance_decision = 'relevant' "
+        f"SELECT t.decision_id FROM {TRIAGE_TABLE} t JOIN decisions d ON d.decision_id = t.decision_id "
+        f"WHERE ({LABEL_SQL}) = 'relevant' "
         "AND NOT EXISTS (SELECT 1 FROM summaries s WHERE s.decision_id = t.decision_id) "
         "ORDER BY d.decision_date DESC NULLS LAST")
     return [r["decision_id"] for r in rows]

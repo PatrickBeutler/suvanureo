@@ -43,13 +43,13 @@ def model_name() -> str:
 
 
 def chat(messages: list[dict], tools: list[dict] | None = None, temperature: float = 0.2,
-         max_tokens: int = 1500) -> dict:
+         max_tokens: int = 1500, model: str | None = None) -> dict:
     """Send a chat completion request; returns the assistant message dict
     ({'role': 'assistant', 'content': ..., 'tool_calls': [...]})."""
     s = settings()
     if not configured():
         raise ApertusError("Apertus is not configured (set APERTUS_BASE_URL and APERTUS_MODEL in .env).")
-    body = {"model": s["model"], "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+    body = {"model": model or s["model"], "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"

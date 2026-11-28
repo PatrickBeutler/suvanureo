@@ -4,10 +4,11 @@ the tables triage and summaries.
 
 Rules
 -----
-triage (one row per decision, all locked: decision_block = true)
-  - decision has a reference entry      -> relevant,     relevance_score 100
-  - decision has no reference entry     -> not_relevant, relevance_score 0
+triage (one row per decision)
+  - decision has a reference entry      -> ground_truth relevant
+  - decision has no reference entry     -> ground_truth irrelevant
     (only decisions decided in the reference range and already in the database)
+  - classify_label is the model label and is left unchanged
 summaries (locked: summary_block = true)
   - only entries with text in BOTH languages AND an author
   - "Text DE" -> short_description_de, "Text FR" -> short_description_fr, author unchanged
@@ -43,6 +44,8 @@ try:
     load_dotenv()
 except ImportError:
     pass
+
+from bger.triage.service import TABLE as TRIAGE_TABLE
 
 log = logging.getLogger("reference-import")
 
@@ -190,11 +193,10 @@ def match_decision(conn, entry: dict) -> str | None:
 
 def upsert_triage(conn, decision_id: str, relevant: bool):
     conn.execute(
-        "INSERT INTO triage (decision_id, relevance_score, relevance_decision, decision_block, updated_at) "
-        "VALUES (%s, %s, %s, true, now()) "
-        "ON CONFLICT (decision_id) DO UPDATE SET relevance_score = EXCLUDED.relevance_score, "
-        "relevance_decision = EXCLUDED.relevance_decision, decision_block = true, updated_at = now()",
-        (decision_id, 100 if relevant else 0, "relevant" if relevant else "not_relevant"),
+        f"INSERT INTO {TRIAGE_TABLE} (decision_id, ground_truth, updated_at) "
+        "VALUES (%s, %s, now()) "
+        "ON CONFLICT (decision_id) DO UPDATE SET ground_truth = EXCLUDED.ground_truth, updated_at = now()",
+        (decision_id, "relevant" if relevant else "irrelevant"),
     )
 
 
@@ -269,13 +271,12 @@ def run(paths, ref_from=REF_FROM, ref_to=REF_TO, dry_run=False, parse_only=False
                             replace_reference_summary(conn, decision_id, e)
                             stats["summaries"] += 1
                 stats["relevant"] += 1
-            # Every other decision in the range that is already in the database: not relevant, locked
+            # Every other decision in the range that is already in the database: ground_truth irrelevant
             stats["not_relevant"] = conn.execute(
-                "INSERT INTO triage (decision_id, relevance_score, relevance_decision, decision_block, updated_at) "
-                "SELECT decision_id, 0, 'not_relevant', true, now() FROM decisions "
+                f"INSERT INTO {TRIAGE_TABLE} (decision_id, ground_truth, updated_at) "
+                "SELECT decision_id, 'irrelevant', now() FROM decisions "
                 "WHERE decision_date BETWEEN %s AND %s AND NOT (decision_id = ANY(%s)) "
-                "ON CONFLICT (decision_id) DO UPDATE SET relevance_score = 0, "
-                "relevance_decision = 'not_relevant', decision_block = true, updated_at = now()",
+                "ON CONFLICT (decision_id) DO UPDATE SET ground_truth = 'irrelevant', updated_at = now()",
                 (ref_from, ref_to, list(relevant_ids)),
             ).rowcount
 
