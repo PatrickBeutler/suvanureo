@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from docx import Document
+from PIL import Image
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -12,6 +13,7 @@ from docx.shared import Cm, Pt, RGBColor
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "BGer_Radar_Report.docx"
+SHOTS = Path(__file__).resolve().parent / "shots"
 
 INK = RGBColor(0x1C, 0x1C, 0x1C)
 MUTED = RGBColor(0x5E, 0x5A, 0x55)
@@ -319,7 +321,7 @@ def table(doc: Document, rows: list[list[str]], widths: list[float]) -> None:
     spacer.paragraph_format.space_after = Pt(2)
 
 
-def shot(doc: Document, figure: str, caption: str, height_cm: float) -> None:
+def shot(doc: Document, figure: str, caption: str, height_cm: float, image: Path) -> None:
     cap = doc.add_paragraph()
     cap.paragraph_format.space_before = Pt(3)
     cap.paragraph_format.space_after = Pt(1)
@@ -331,8 +333,8 @@ def shot(doc: Document, figure: str, caption: str, height_cm: float) -> None:
     set_table_widths(tbl, [PAGE_W])
     borders(tbl, "C8C2BA", "8")
     cell = tbl.cell(0, 0)
-    shade_cell(cell, "F6F3EF")
-    set_cell_margins(cell, 80)
+    shade_cell(cell, "FFFFFF")
+    set_cell_margins(cell, 40)
     valign(cell, "center")
     trPr = tbl.rows[0]._tr.get_or_add_trPr()
     trHeight = OxmlElement("w:trHeight")
@@ -341,17 +343,17 @@ def shot(doc: Document, figure: str, caption: str, height_cm: float) -> None:
     trPr.append(trHeight)
     para = cell.paragraphs[0]
     para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    para.paragraph_format.space_before = Pt(0)
     para.paragraph_format.space_after = Pt(0)
-    label = para.add_run("Screenshot")
-    label.bold = True
-    label.font.size = Pt(11)
-    label.font.color.rgb = ORANGE
-    _rfonts(label, "Calibri")
-    sub = cell.add_paragraph()
-    sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    sub.paragraph_format.space_before = Pt(1)
-    sub.paragraph_format.space_after = Pt(0)
-    add_runs(sub, "Insert after the latest UI edits", size=Pt(9), color=MUTED, italic=True)
+    im = Image.open(image)
+    max_w = PAGE_W - 0.3
+    max_h = height_cm - 0.25
+    width = max_w
+    height = width * im.height / im.width
+    if height > max_h:
+        height = max_h
+        width = height * im.width / im.height
+    para.add_run().add_picture(str(image), width=Cm(width), height=Cm(height))
 
 
 def build() -> None:
@@ -540,10 +542,10 @@ def build() -> None:
     bullet(doc, "**Settings,** from the name in the bar. Triage versions, 8B or 70B, the prompt, and R and K rules. Whether the summary engine is connected. The display name. The Apertus model used for chat and summaries. Address and key stay in `.env`.")
 
     doc.add_page_break()
-    shot(doc, "Figure 1.", "Dashboard — open reviews, counts, and volume.", 11.2)
-    shot(doc, "Figure 2.", "Case file — judgement, relevance, bilingual note, assistant.", 11.2)
+    shot(doc, "Figure 1.", "Dashboard — open reviews, counts, and volume.", 11.2, SHOTS / "dashboard.png")
+    shot(doc, "Figure 2.", "Case file — judgement, relevance, bilingual note, assistant.", 11.2, SHOTS / "case.png")
     doc.add_page_break()
-    shot(doc, "Figure 3.", "Settings — triage rules, model, and the lawyer’s name.", 18.0)
+    shot(doc, "Figure 3.", "Settings — triage rules, model, and the lawyer’s name.", 18.0, SHOTS / "settings.png")
     doc.add_page_break()
 
     h(doc, "4. Installation", 1)
